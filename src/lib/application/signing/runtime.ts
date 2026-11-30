@@ -5,6 +5,7 @@ import { D1RecipientDeclineStore } from '$lib/adapters/db/d1-recipient-decline-s
 import { D1RecipientDeclinedReceiptStore } from '$lib/adapters/db/d1-recipient-declined-receipt-store';
 import { D1RecipientCompletedReceiptStore } from '$lib/adapters/db/d1-recipient-completed-receipt-store';
 import { D1RecipientFieldDeclarationStore } from '$lib/adapters/db/d1-recipient-field-declaration-store';
+import { D1RecipientSignerChangeStore } from '$lib/adapters/db/d1-recipient-signer-change-store';
 import { D1RecipientSignStore } from '$lib/adapters/db/d1-recipient-sign-store';
 import { D1RecipientViewStore } from '$lib/adapters/db/d1-recipient-view-store';
 import { D1SignatureAssetLedger } from '$lib/adapters/db/d1-signature-asset-ledger';
@@ -45,6 +46,11 @@ import {
 	RecipientSignedApplication,
 	type RecipientSignedApplicationPort
 } from './recipient-signed';
+import {
+	RecipientSignerChangeApplication,
+	type RecipientSignerChangeApplicationPort
+} from './recipient-signer-change';
+import { AesGcmRecipientCapabilitySealer } from '$lib/security/delivery-capability';
 import {
 	SignatureAssetApplication,
 	type SignatureAssetApplicationPort
@@ -225,6 +231,26 @@ export async function resolveRecipientApprovedApplication(
 	const { resolvePostgresRecipientApprovedApplication } =
 		await import('$lib/application/envelopes/runtime-postgres');
 	return resolvePostgresRecipientApprovedApplication(databaseUrl);
+}
+
+export async function resolveRecipientSignerChangeApplication(
+	context: RecipientAccessRuntimeContext
+): Promise<RecipientSignerChangeApplicationPort | null> {
+	// The new signer's link is sealed for delivery exactly as at send time.
+	const encodedKey: string | undefined = env.DELIVERY_ENCRYPTION_KEY;
+	if (encodedKey === undefined || encodedKey.trim().length === 0) return null;
+	const sealer: AesGcmRecipientCapabilitySealer = new AesGcmRecipientCapabilitySealer(encodedKey);
+	if (context.platform?.env !== undefined) {
+		const database: D1Database | undefined = context.platform.env.DB;
+		if (database === undefined) return null;
+		return new RecipientSignerChangeApplication(new D1RecipientSignerChangeStore(database), sealer);
+	}
+
+	const databaseUrl: string | undefined = env.DATABASE_URL;
+	if (databaseUrl === undefined || databaseUrl.trim().length === 0) return null;
+	const { resolvePostgresRecipientSignerChangeApplication } =
+		await import('$lib/application/envelopes/runtime-postgres');
+	return resolvePostgresRecipientSignerChangeApplication(databaseUrl, sealer);
 }
 
 export async function resolveRecipientSignedApplication(

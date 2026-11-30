@@ -77,3 +77,35 @@ test('offers the decline action once, inside the agreement summary card', async 
 	expect(declineButtons).toHaveLength(1);
 	await expect.element(screen.getByRole('button', { name: 'Decline request' })).toBeVisible();
 });
+
+test('records no view until a signer who may be changed chooses to sign', async () => {
+	const viewed: string[] = [];
+	const original: typeof fetch = window.fetch;
+	window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url: string = String(input);
+		if (url.includes('/signing/viewed')) {
+			viewed.push(url);
+			return new Response('{}', { status: 200 });
+		}
+		return original(input, init);
+	}) as typeof fetch;
+	try {
+		const base = data({ role: 'signer' });
+		if (base.state !== 'active') throw new Error('fixture must be active');
+		const screen = await render(SignPage, {
+			data: {
+				...base,
+				access: { ...base.access, recipientStatus: 'pending', signerChangeAvailable: true }
+			} as PageData
+		});
+		await expect.element(screen.getByRole('button', { name: 'Ask someone else' })).toBeVisible();
+		expect(screen.container.querySelector('#agreement-documents')).toBeNull();
+		expect(viewed).toHaveLength(0);
+
+		await screen.getByRole('button', { name: 'Sign it myself' }).click();
+		await expect.poll(() => viewed.length).toBe(1);
+		expect(screen.container.querySelector('#agreement-documents')).not.toBeNull();
+	} finally {
+		window.fetch = original;
+	}
+});

@@ -104,7 +104,8 @@ describe('OpenAPI 3.1 /api/v1 route parity', () => {
 			'/api/v1/recipient/viewed',
 			'/api/v1/recipient/sign',
 			'/api/v1/recipient/approve',
-			'/api/v1/recipient/decline'
+			'/api/v1/recipient/decline',
+			'/api/v1/recipient/signer-change'
 		]) {
 			const operation = pathItem(document, path);
 			for (const method of Object.values(operation)) {
@@ -115,7 +116,8 @@ describe('OpenAPI 3.1 /api/v1 route parity', () => {
 			'/api/v1/recipient/viewed',
 			'/api/v1/recipient/sign',
 			'/api/v1/recipient/approve',
-			'/api/v1/recipient/decline'
+			'/api/v1/recipient/decline',
+			'/api/v1/recipient/signer-change'
 		]) {
 			expect(pathItem(document, path).post.parameters).toEqual(
 				expect.arrayContaining([

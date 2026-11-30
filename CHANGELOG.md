@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A sender can let a signer be changed (`allowSignerChange` on a ready signer, `readiness.signerChange` in capabilities). Before opening the documents, that signer can hand the request to someone else from the signing page or `POST /api/v1/recipient/signer-change`: the old link stops working, the new signer is mailed their own with the same expiry, `recipient.signer_changed` is recorded, and operators see the earlier signer in `signerChanges`. Apply D1 migration 0063 (PostgreSQL 0059) before this version. See [signer change](docs/architecture/recipient-signer-change.md).
+
 ### Changed
 
 - The PDF seal authority's engine and validator containers can be placed with an optional `SEAL_LOCATION_HINT` (a Durable Object location hint), and the release command can deploy a subset of roles with `--only`.

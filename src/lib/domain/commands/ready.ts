@@ -17,6 +17,8 @@ export interface ReadyCanonicalRecipient {
 	 * omitted (not null) when absent so pre-existing fingerprints are unchanged.
 	 */
 	signatureDisplayName?: string;
+	/** Signer-only permission; omitted (not false) when absent, for the same reason. */
+	allowSignerChange?: true;
 }
 
 export interface ReadyCanonicalRequest {
@@ -53,7 +55,7 @@ export function canonicalizeReadyRecipients(
 ): readonly ReadyCanonicalRecipient[] {
 	const canonical: ReadyCanonicalRecipient[] = recipients.map(
 		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient =>
-			withSignatureDisplayName(
+			withOptionalSignerSettings(
 				{
 					email: normalizeRecipientEmail(recipient.email),
 					name: normalizeRecipientName(recipient.name),
@@ -63,7 +65,8 @@ export function canonicalizeReadyRecipients(
 				},
 				recipient.signatureDisplayName === undefined
 					? undefined
-					: normalizeSignatureDisplayName(recipient.signatureDisplayName)
+					: normalizeSignatureDisplayName(recipient.signatureDisplayName),
+				recipient.allowSignerChange
 			)
 	);
 	canonical.sort(
@@ -76,11 +79,11 @@ export function canonicalizeReadyRecipients(
 }
 
 export function canonicalReadyRequestJson(request: ReadyCanonicalRequest): string {
-	// The key is appended only when present, so requests without a display name
-	// keep the exact canonical JSON (and hash) they had before the field existed.
+	// Optional keys are appended only when present, so requests without them
+	// keep the exact canonical JSON (and hash) they had before the keys existed.
 	const recipients: ReadyCanonicalRecipient[] = request.recipients.map(
 		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient =>
-			withSignatureDisplayName(
+			withOptionalSignerSettings(
 				{
 					email: recipient.email,
 					name: recipient.name,
@@ -88,7 +91,8 @@ export function canonicalReadyRequestJson(request: ReadyCanonicalRequest): strin
 					locale: recipient.locale,
 					routingOrder: recipient.routingOrder
 				},
-				recipient.signatureDisplayName
+				recipient.signatureDisplayName,
+				recipient.allowSignerChange
 			)
 	);
 	return JSON.stringify({
@@ -131,7 +135,7 @@ export async function validStoredReadyReceipt(
 	const requestFingerprint: string = await fingerprintReadyRequest({
 		expectedGeneration: row.expectedGeneration,
 		recipients: recipients.map((recipient: Recipient): ReadyCanonicalRecipient =>
-			withSignatureDisplayName(
+			withOptionalSignerSettings(
 				{
 					email: recipient.email,
 					name: recipient.name,
@@ -139,7 +143,8 @@ export async function validStoredReadyReceipt(
 					locale: recipient.locale,
 					routingOrder: recipient.routingOrder
 				},
-				recipient.signatureDisplayName
+				recipient.signatureDisplayName,
+				recipient.allowSignerChange
 			)
 		)
 	});
@@ -155,9 +160,14 @@ export async function validStoredReadyReceipt(
 	return requestFingerprint === row.requestHash && expectedAuditPayload === row.auditPayloadJson;
 }
 
-function withSignatureDisplayName(
+function withOptionalSignerSettings(
 	recipient: ReadyCanonicalRecipient,
-	signatureDisplayName: string | undefined
+	signatureDisplayName: string | undefined,
+	allowSignerChange: true | undefined
 ): ReadyCanonicalRecipient {
-	return signatureDisplayName === undefined ? recipient : { ...recipient, signatureDisplayName };
+	return {
+		...recipient,
+		...(signatureDisplayName === undefined ? {} : { signatureDisplayName }),
+		...(allowSignerChange === true ? { allowSignerChange } : {})
+	};
 }

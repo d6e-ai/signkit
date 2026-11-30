@@ -6,7 +6,8 @@ import type {
 	EnvelopeListPage,
 	EnvelopeListQuery,
 	PublicEnvelopeDetailField,
-	PublicEnvelopeRecipient
+	PublicEnvelopeRecipient,
+	PublicSignerChange
 } from '$lib/application/envelopes/model';
 import { dateFieldOptionsFromColumns, type DateFieldOptions } from '$lib/domain/signing-date';
 import {
@@ -41,7 +42,19 @@ import {
 const MAX_LIST_LIMIT: number = 100;
 
 export const D1_ENVELOPE_DETAIL_RECIPIENT_SQL: string = `SELECT id, email, name, role, locale, routing_order, status,
-					signature_display_name
+					signature_display_name, signer_change_allowed, (
+						SELECT json_group_array(json_object(
+							'changedAt', change.updated_at,
+							'previousName', change.previous_name,
+							'previousEmail', change.previous_email
+						))
+						FROM (
+							SELECT updated_at, previous_name, previous_email
+							FROM recipient_signer_change_command
+							WHERE recipient_id = recipient.id
+							ORDER BY audit_sequence
+						) change
+					) AS signer_changes_json
 				 FROM recipient
 				 WHERE envelope_id = ?
 				 ORDER BY routing_order ASC, id ASC`;
@@ -616,6 +629,8 @@ interface DetailRecipientRow {
 	routing_order: number;
 	status: string;
 	signature_display_name?: string | null;
+	signer_change_allowed?: number | null;
+	signer_changes_json?: string | null;
 }
 
 interface DetailReadyAuditRow {
@@ -659,6 +674,9 @@ function fromRecipientRow(row: DetailRecipientRow): PublicEnvelopeRecipient {
 	) {
 		throw new Error('Stored envelope recipient row is corrupted.');
 	}
+	const signerChanges: readonly PublicSignerChange[] = signerChangesFromJson(
+		row.signer_changes_json
+	);
 	return {
 		id: row.id,
 		email: row.email,
@@ -669,8 +687,30 @@ function fromRecipientRow(row: DetailRecipientRow): PublicEnvelopeRecipient {
 		status,
 		...(typeof row.signature_display_name === 'string'
 			? { signatureDisplayName: row.signature_display_name }
-			: {})
+			: {}),
+		...(row.signer_change_allowed === 1 ? { allowSignerChange: true as const } : {}),
+		...(signerChanges.length > 0 ? { signerChanges } : {})
 	};
+}
+
+function signerChangesFromJson(json: string | null | undefined): readonly PublicSignerChange[] {
+	if (json === null || json === undefined) return [];
+	const parsed: unknown = JSON.parse(json);
+	if (!Array.isArray(parsed)) throw new Error('Stored signer changes are corrupted.');
+	return parsed.map((entry: PublicSignerChange): PublicSignerChange => {
+		if (
+			typeof entry?.changedAt !== 'string' ||
+			typeof entry.previousName !== 'string' ||
+			typeof entry.previousEmail !== 'string'
+		) {
+			throw new Error('Stored signer changes are corrupted.');
+		}
+		return {
+			changedAt: entry.changedAt,
+			previousName: entry.previousName,
+			previousEmail: entry.previousEmail
+		};
+	});
 }
 
 function fromFieldRow(row: DetailFieldRow): PublicEnvelopeDetailField {

@@ -60,6 +60,11 @@ export interface Recipient {
 	 * audit values. Absent (not null) when the sender did not provide one.
 	 */
 	signatureDisplayName?: string;
+	/**
+	 * Present (and true) only when the sender lets this signer hand the request
+	 * to someone else before opening the documents.
+	 */
+	allowSignerChange?: true;
 }
 
 /**

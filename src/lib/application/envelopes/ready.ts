@@ -113,7 +113,8 @@ export class EnvelopeReadyApplication implements EnvelopeReadyApplicationPort {
 				status: 'pending',
 				...(recipient.signatureDisplayName === undefined
 					? {}
-					: { signatureDisplayName: recipient.signatureDisplayName })
+					: { signatureDisplayName: recipient.signatureDisplayName }),
+				...(recipient.allowSignerChange === true ? { allowSignerChange: true as const } : {})
 			})
 		);
 		const auditEventId: string = this.#newId();
@@ -191,6 +192,11 @@ function assertReadyInput(
 					'A signature display name is allowed only for signer recipients'
 				);
 			}
+		}
+		if (recipient.allowSignerChange === true && recipient.role !== 'signer') {
+			throw new InvalidRecipientGraphError(
+				'A signer change can be allowed only for signer recipients'
+			);
 		}
 		if (recipient.role === 'prefill') {
 			throw new InvalidRecipientGraphError(
