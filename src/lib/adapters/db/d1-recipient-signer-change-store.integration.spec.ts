@@ -271,6 +271,28 @@ describe('D1RecipientSignerChangeStore', () => {
 		});
 	});
 
+	it('refuses, for a retry, when a mail settles after the command read its clock', async () => {
+		const { sqlite, store, seeded } = await setup({ outboxStatus: 'pending' });
+		const settle = `UPDATE delivery_outbox SET status = 'delivered', retryable = 0,
+			sealed_capability = NULL, delivered_at = '${NOW.toISOString()}' WHERE id = '${OUTBOX_ID}'`;
+		const { application } = signerChangeApplication({
+			prepareSignerChange: async (key, at) => {
+				const prepared = await store.prepareSignerChange(key, at);
+				if (prepared.outcome === 'ready') sqlite.exec(settle);
+				return prepared;
+			},
+			publishSignerChange: (command) => store.publishSignerChange(command)
+		});
+		await expect(application.change(changeInput(seeded.token))).resolves.toEqual({
+			outcome: 'delivery_in_flight'
+		});
+		expect(sqlite.prepare('SELECT COUNT(*) AS n FROM audit_event').get()).toEqual({ n: 1 });
+		sqlite.exec(`UPDATE delivery_outbox SET delivered_at = '2026-11-01T23:59:59.999Z'`);
+		await expect(
+			signerChangeApplication(store).application.change(changeInput(seeded.token))
+		).resolves.toMatchObject({ outcome: 'published' });
+	});
+
 	it('reports a moved audit head so the application can retry', async () => {
 		const { sqlite, store, seeded } = await setup();
 		let moved = false;

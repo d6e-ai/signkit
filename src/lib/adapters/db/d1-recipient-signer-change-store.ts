@@ -28,6 +28,7 @@ interface StateRow {
 	change_count: number;
 	delivery_processing: number;
 	delivery_blocked: number;
+	last_delivered_at: string | null;
 	email_taken: number;
 	audit_sequence: number | null;
 	audit_event_hash: string | null;
@@ -174,6 +175,9 @@ export class D1RecipientSignerChangeStore implements RecipientSignerChangeStore 
 						WHERE delivery.envelope_id = recipient.envelope_id
 							AND delivery.recipient_id = recipient.id
 							AND delivery.status = 'blocked') AS delivery_blocked,
+					(SELECT MAX(delivery.delivered_at) FROM delivery_outbox delivery
+						WHERE delivery.envelope_id = recipient.envelope_id
+							AND delivery.recipient_id = recipient.id) AS last_delivered_at,
 					EXISTS (SELECT 1 FROM recipient party
 						WHERE party.envelope_id = recipient.envelope_id
 							AND party.email = ?) AS email_taken,
@@ -207,6 +211,7 @@ export class D1RecipientSignerChangeStore implements RecipientSignerChangeStore 
 			changeCount: row.change_count,
 			deliveryProcessing: row.delivery_processing === 1,
 			deliveryBlocked: row.delivery_blocked === 1,
+			lastDeliveredAt: row.last_delivered_at,
 			emailTaken: row.email_taken === 1,
 			auditSequence: row.audit_sequence,
 			auditEventHash: row.audit_event_hash

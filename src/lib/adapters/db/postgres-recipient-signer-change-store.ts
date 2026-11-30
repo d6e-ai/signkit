@@ -15,9 +15,13 @@ import {
 
 type Sql = ReturnType<typeof postgres> | postgres.TransactionSql;
 
-type StateRow = Omit<SignerChangeState, 'capabilityExpiresAt' | 'changeCount' | 'auditSequence'> & {
+type StateRow = Omit<
+	SignerChangeState,
+	'capabilityExpiresAt' | 'changeCount' | 'lastDeliveredAt' | 'auditSequence'
+> & {
 	capabilityExpiresAt: Date | string | null;
 	changeCount: number | string;
+	lastDeliveredAt: Date | string | null;
 	auditSequence: number | string | null;
 };
 
@@ -196,6 +200,9 @@ export class PostgresRecipientSignerChangeStore implements RecipientSignerChange
 					WHERE delivery.envelope_id = recipient.envelope_id
 						AND delivery.recipient_id = recipient.id
 						AND delivery.status = 'blocked') AS "deliveryBlocked",
+				(SELECT MAX(delivery.delivered_at) FROM delivery_outbox delivery
+					WHERE delivery.envelope_id = recipient.envelope_id
+						AND delivery.recipient_id = recipient.id) AS "lastDeliveredAt",
 				EXISTS (SELECT 1 FROM recipient party
 					WHERE party.envelope_id = recipient.envelope_id
 						AND party.email = ${key.newEmail}) AS "emailTaken",
@@ -217,6 +224,8 @@ export class PostgresRecipientSignerChangeStore implements RecipientSignerChange
 						capabilityExpiresAt:
 							row.capabilityExpiresAt === null ? null : isoTimestamp(row.capabilityExpiresAt),
 						changeCount: Number(row.changeCount),
+						lastDeliveredAt:
+							row.lastDeliveredAt === null ? null : isoTimestamp(row.lastDeliveredAt),
 						auditSequence: row.auditSequence === null ? null : Number(row.auditSequence)
 					},
 			key,

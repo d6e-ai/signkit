@@ -105,12 +105,17 @@ BEGIN
     THEN RAISE(ABORT, 'signer change recipient conflict')
   END);
 
+  -- A mail that settled after the command read its clock would otherwise look
+  -- as if it had gone to the new signer.
   SELECT (CASE
     WHEN EXISTS (
       SELECT 1 FROM delivery_outbox
       WHERE envelope_id = NEW.envelope_id
         AND recipient_id = NEW.recipient_id
-        AND status IN ('processing', 'blocked')
+        AND (
+          status IN ('processing', 'blocked')
+          OR (delivered_at IS NOT NULL AND julianday(delivered_at) >= julianday(NEW.updated_at))
+        )
     )
     THEN RAISE(ABORT, 'signer change delivery not settled')
   END);

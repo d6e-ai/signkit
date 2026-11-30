@@ -223,7 +223,12 @@ postgresDescribe('PostgresRecipientSignerChangeStore integration', () => {
 			'already_opened'
 		],
 		['no longer allowed', `UPDATE recipient SET signer_change_allowed = false`, 'not_allowed'],
-		['voided', `UPDATE envelope SET status = 'voided'`, 'not_found']
+		['voided', `UPDATE envelope SET status = 'voided'`, 'not_found'],
+		[
+			'mailed after the clock was read',
+			`UPDATE delivery_outbox SET delivered_at = '${NOW.toISOString()}'`,
+			'delivery_in_flight'
+		]
 	])('refuses when the request is %s between read and write', async (_name, change, outcome) => {
 		const seeded = await seed();
 		const store = new PostgresRecipientSignerChangeStore(sql);

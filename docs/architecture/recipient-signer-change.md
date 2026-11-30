@@ -24,7 +24,8 @@ at the write:
 - the recipient is a `signer` with permission and is still `pending`;
 - fewer than five changes were made for this recipient;
 - the address does not already belong to a recipient of this envelope, including the current signer;
-- no invitation delivery for the recipient is in flight.
+- no invitation delivery for the recipient is in flight, and every delivered one is earlier than the
+  change, so delivery times tell which signer each mail went to.
 
 Publication changes all of the following together, or nothing: the recipient's name and email, its
 capability, its invitation delivery, the issuance ledger, the command ledger, and one audit event.

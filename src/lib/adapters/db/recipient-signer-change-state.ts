@@ -23,6 +23,8 @@ export interface SignerChangeState {
 	changeCount: number;
 	deliveryProcessing: boolean;
 	deliveryBlocked: boolean;
+	/** The latest delivered invitation, which must be earlier than the change. */
+	lastDeliveredAt: string | null;
 	emailTaken: boolean;
 	auditSequence: number | null;
 	auditEventHash: string | null;
@@ -69,7 +71,12 @@ export function classifySignerChange(
 	if (state.recipientStatus === 'viewed') return { outcome: 'already_opened' };
 	if (state.changeCount >= MAX_SIGNER_CHANGES) return { outcome: 'limit_reached' };
 	if (state.emailTaken) return { outcome: 'recipient_conflict' };
-	if (state.deliveryProcessing) return { outcome: 'delivery_in_flight' };
+	if (
+		state.deliveryProcessing ||
+		(state.lastDeliveredAt !== null && Date.parse(state.lastDeliveredAt) >= Date.parse(at))
+	) {
+		return { outcome: 'delivery_in_flight' };
+	}
 	if (
 		state.auditSequence === null ||
 		!Number.isSafeInteger(state.auditSequence) ||
