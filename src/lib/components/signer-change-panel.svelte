@@ -75,7 +75,8 @@
 			await goTo('closed');
 		} else {
 			failure = outcome;
-			if (outcome === 'recipient_conflict') await goTo('form');
+			invalid = outcome === 'invalid';
+			if (outcome === 'recipient_conflict' || outcome === 'invalid') await goTo('form');
 			if (outcome === 'not_available') await goTo('choose');
 		}
 	}

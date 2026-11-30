@@ -261,6 +261,14 @@ const SIGNATURE_DISPLAY_NAME: Record<string, unknown> = {
 		'`readiness.signatureDisplayName` in system capabilities.'
 };
 
+const RECIPIENT_EMAIL: Record<string, unknown> = {
+	type: 'string',
+	format: 'email',
+	maxLength: 320,
+	pattern:
+		"^(?:[A-Za-z0-9_'+-]+\\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$"
+};
+
 const ALLOW_SIGNER_CHANGE: Record<string, unknown> = {
 	type: 'boolean',
 	description:
@@ -281,7 +289,7 @@ const SIGNER_CHANGE_REQUEST: Record<string, unknown> = {
 					envelopeId: { type: 'string', format: 'uuid' },
 					recipientId: { type: 'string', format: 'uuid' },
 					name: { type: 'string', minLength: 1, maxLength: 200 },
-					email: { type: 'string', format: 'email', maxLength: 320 }
+					email: RECIPIENT_EMAIL
 				}
 			}
 		}
@@ -607,13 +615,7 @@ const READY_ENVELOPE_REQUEST: Record<string, unknown> = {
 				required: ['email', 'name', 'role', 'locale', 'routingOrder'],
 				additionalProperties: false,
 				properties: {
-					email: {
-						type: 'string',
-						format: 'email',
-						maxLength: 320,
-						pattern:
-							"^(?:[A-Za-z0-9_'+-]+\\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$"
-					},
+					email: RECIPIENT_EMAIL,
 					name: { type: 'string', minLength: 1, maxLength: 200 },
 					role: { type: 'string', enum: ['signer', 'approver', 'viewer', 'cc'] },
 					locale: { type: 'string', enum: ['en', 'ja'] },

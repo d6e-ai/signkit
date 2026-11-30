@@ -24,6 +24,7 @@ export interface PublishedSignerChange {
 export type SignerChangeRefusal =
 	| { outcome: 'not_found' }
 	| { outcome: 'context_mismatch' }
+	| { outcome: 'invalid_identity' }
 	| { outcome: 'not_allowed' }
 	| { outcome: 'already_opened' }
 	| { outcome: 'limit_reached' }

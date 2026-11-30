@@ -95,7 +95,7 @@
 	"signer_change_submit": "この人に依頼する",
 	"signer_change_warning": "新しい署名者に、署名用のリンクをメールで送ります。あなたのリンクは使えなくなり、元に戻せません。送信者には、変更前と変更後の署名者が表示されます。",
 	"signer_change_invalid": "氏名（200文字以内）と正しいメールアドレスを入力してください。",
-	"signer_change_conflict": "この氏名またはメールアドレスは使えません。ほかの宛先と同じメールアドレスは指定できません。",
+	"signer_change_conflict": "このメールアドレスは使えません。ほかの宛先や今の署名者と同じメールアドレスは指定できません。",
 	"signer_change_retry": "依頼できませんでした。時間をおいて、もう一度お試しください。",
 	"signer_change_not_available": "署名者を変更できません。ご自身で署名するか、送信者にご連絡ください。",
 	"signer_change_done_title": "署名を依頼しました",

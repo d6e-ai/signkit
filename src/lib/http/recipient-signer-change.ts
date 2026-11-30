@@ -1,11 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { z, type ZodType } from 'zod';
 import type { RecipientSignerChangeApplicationPort } from '$lib/application/signing/recipient-signer-change';
-import {
-	isValidRecipientEmail,
-	isValidRecipientName,
-	isValidSignatureDisplayName
-} from '$lib/domain/recipient-identity';
+import { isValidNewSignerName, isValidRecipientEmail } from '$lib/domain/recipient-identity';
 import type { PublishSignerChangeResult } from '$lib/ports/recipient-signer-change-store';
 import { readRecipientSessionCookie } from '$lib/server/recipient-session';
 import { readJsonBody, type JsonBodyResult } from './bounded-json-body';
@@ -20,14 +16,7 @@ const bodySchema = z
 	.object({
 		envelopeId: idSchema,
 		recipientId: idSchema,
-		// The name reaches an email the sender did not write, so it is also held to
-		// the plain-text rule (no control characters).
-		name: z
-			.string()
-			.trim()
-			.max(200)
-			.refine(isValidRecipientName)
-			.refine(isValidSignatureDisplayName),
+		name: z.string().trim().max(200).refine(isValidNewSignerName),
 		email: z.string().trim().max(320).refine(isValidRecipientEmail)
 	})
 	.strict();
@@ -118,13 +107,7 @@ export function createRecipientSignerChangeHandler(
 			? boundEnvelopeId(parsed.data.envelopeId, url.searchParams.get('envelopeId'))
 			: null;
 		if (!parsed.success || envelopeId === null) {
-			return problem(
-				instance,
-				400,
-				'invalid-recipient-signer-change-command',
-				'Invalid signer change command',
-				'The command must contain only a valid envelopeId, recipientId, name, and email.'
-			);
+			return invalidCommand(instance);
 		}
 
 		let token: string | null = explicitToken;
@@ -178,6 +161,8 @@ function resultResponse(result: PublishSignerChangeResult, instance: string): Re
 		case 'not_found':
 		case 'context_mismatch':
 			return accessNotFound(instance);
+		case 'invalid_identity':
+			return invalidCommand(instance);
 		case 'not_allowed':
 			return problem(
 				instance,
@@ -254,6 +239,16 @@ function accessNotFound(instance: string): Response {
 		'recipient-access-not-found',
 		'Recipient access not found',
 		'No active recipient access was found.'
+	);
+}
+
+function invalidCommand(instance: string): Response {
+	return problem(
+		instance,
+		400,
+		'invalid-recipient-signer-change-command',
+		'Invalid signer change command',
+		'The command must contain only a valid envelopeId, recipientId, name, and email.'
 	);
 }
 

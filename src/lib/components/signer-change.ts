@@ -1,5 +1,5 @@
 import { defaultNewIdempotencyKey, parseProblemResponse } from '$lib/client/http-problem';
-import { isValidRecipientEmail, isValidRecipientName } from '$lib/domain/recipient-identity';
+import { isValidNewSignerName, isValidRecipientEmail } from '$lib/domain/recipient-identity';
 
 export interface SignerChangeDraft {
 	name: string;
@@ -9,6 +9,8 @@ export interface SignerChangeDraft {
 export type SignerChangeOutcome =
 	/** The new signer was recorded; the current link no longer works. */
 	| 'changed'
+	/** The name or address is not accepted; the signer can correct it. */
+	| 'invalid'
 	/** The address cannot be used; the signer can enter another one. */
 	| 'recipient_conflict'
 	/** This request can no longer be handed on; signing it is still possible. */
@@ -19,7 +21,7 @@ export type SignerChangeOutcome =
 	| 'retry';
 
 export function isValidSignerChangeDraft(draft: SignerChangeDraft): boolean {
-	return isValidRecipientName(draft.name.trim()) && isValidRecipientEmail(draft.email.trim());
+	return isValidNewSignerName(draft.name.trim()) && isValidRecipientEmail(draft.email.trim());
 }
 
 export interface SignerChangeClientOptions {
@@ -66,13 +68,11 @@ export function createSignerChangeClient({
 				return (await isExpectedReceipt(response, envelopeId, recipientId)) ? 'changed' : 'retry';
 			}
 			if (response.status === 404) return 'link_closed';
-			if (response.status !== 409 && response.status !== 400) return 'retry';
+			if (response.status === 400) return 'invalid';
+			if (response.status !== 409) return 'retry';
 			if (response.headers.has('retry-after')) return 'retry';
 			const { type } = await parseProblemResponse(response, path);
-			if (
-				response.status === 400 ||
-				type === 'urn:signkit:problem:signer-change-recipient-conflict'
-			) {
+			if (type === 'urn:signkit:problem:signer-change-recipient-conflict') {
 				return 'recipient_conflict';
 			}
 			return 'not_available';

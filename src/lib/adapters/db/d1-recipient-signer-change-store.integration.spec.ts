@@ -224,6 +224,8 @@ describe('D1RecipientSignerChangeStore', () => {
 		['a delivery in flight', { outboxStatus: 'processing' }, {}, 'delivery_in_flight'],
 		['another party’s address', {}, { email: 'OTHER@example.test' }, 'recipient_conflict'],
 		['the same address', {}, { email: 'legal@example.test' }, 'recipient_conflict'],
+		['an invalid address', {}, { email: 'a@localhost' }, 'invalid_identity'],
+		['a name with a line break', {}, { name: 'A\nB' }, 'invalid_identity'],
 		['another recipient ID', {}, { expectedRecipientId: OTHER_RECIPIENT_ID }, 'context_mismatch']
 	])('refuses %s without writing', async (_name, options, overrides, outcome) => {
 		const { sqlite, application, seeded, tokens } = await setup(options);

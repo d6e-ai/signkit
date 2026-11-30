@@ -68,6 +68,7 @@ describe('signer change handler', () => {
 	it.each<[PublishSignerChangeResult['outcome'], number, string, boolean]>([
 		['not_found', 404, 'recipient-access-not-found', false],
 		['context_mismatch', 404, 'recipient-access-not-found', false],
+		['invalid_identity', 400, 'invalid-recipient-signer-change-command', false],
 		['not_allowed', 409, 'signer-change-not-allowed', false],
 		['already_opened', 409, 'signer-change-already-opened', false],
 		['limit_reached', 409, 'signer-change-limit-reached', false],

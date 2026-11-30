@@ -1,5 +1,10 @@
 import { hashAuditEventV3 } from '$lib/domain/audit';
-import { normalizeRecipientEmail, normalizeRecipientName } from '$lib/domain/recipient-identity';
+import {
+	isValidNewSignerName,
+	isValidRecipientEmail,
+	normalizeRecipientEmail,
+	normalizeRecipientName
+} from '$lib/domain/recipient-identity';
 import { newUuidV7, type UuidV7Generator } from '$lib/ids/uuid-v7';
 import type {
 	PublishSignerChangeCommand,
@@ -46,6 +51,9 @@ export class RecipientSignerChangeApplication implements RecipientSignerChangeAp
 		const capabilityHash: string = await hashRecipientCapability(input.token);
 		const newName: string = normalizeRecipientName(input.name);
 		const newEmail: string = normalizeRecipientEmail(input.email);
+		if (!isValidNewSignerName(newName) || !isValidRecipientEmail(newEmail)) {
+			return { outcome: 'invalid_identity' };
+		}
 		const key: SignerChangeCommandKey = {
 			capabilityHash,
 			expectedEnvelopeId: input.expectedEnvelopeId,

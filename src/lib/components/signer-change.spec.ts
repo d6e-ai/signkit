@@ -54,7 +54,7 @@ describe('signer change client', () => {
 	it.each<[Response, string]>([
 		[problem(404, 'recipient-access-not-found'), 'link_closed'],
 		[problem(409, 'signer-change-recipient-conflict'), 'recipient_conflict'],
-		[problem(400, 'invalid-recipient-signer-change-command'), 'recipient_conflict'],
+		[problem(400, 'invalid-recipient-signer-change-command'), 'invalid'],
 		[problem(409, 'signer-change-already-opened'), 'not_available'],
 		[problem(409, 'signer-change-not-allowed'), 'not_available'],
 		[problem(409, 'audit-head-conflict', { 'retry-after': '1' }), 'retry'],
@@ -68,6 +68,7 @@ describe('signer change client', () => {
 	it('validates the trimmed name and address', () => {
 		expect(isValidSignerChangeDraft(draft)).toBe(true);
 		expect(isValidSignerChangeDraft({ ...draft, name: '  ' })).toBe(false);
+		expect(isValidSignerChangeDraft({ ...draft, name: 'A\nB' })).toBe(false);
 		expect(isValidSignerChangeDraft({ ...draft, email: 'nope' })).toBe(false);
 	});
 });

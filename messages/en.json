@@ -95,7 +95,7 @@
 	"signer_change_submit": "Ask this person",
 	"signer_change_warning": "The new signer receives their own signing link by email. Your link stops working, and this cannot be undone. The sender sees both the earlier and the new signer.",
 	"signer_change_invalid": "Enter a name (up to 200 characters) and a valid email address.",
-	"signer_change_conflict": "This name or email address cannot be used. It must differ from every other recipient’s address.",
+	"signer_change_conflict": "This email address cannot be used. It must differ from yours and every other recipient’s address.",
 	"signer_change_retry": "The request was not handed on. Wait a moment and try again.",
 	"signer_change_not_available": "The signer cannot be changed. Sign it yourself or contact the sender.",
 	"signer_change_done_title": "Signature requested",
