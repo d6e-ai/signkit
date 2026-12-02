@@ -1,7 +1,11 @@
 import { env } from '$env/dynamic/private';
 
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 /**
- * Accepts only an absolute https URL without credentials or fragment, so a
+ * Accepts only an absolute https URL, or http for an exact loopback host
+ * during local development (the same rule as `SIGNKIT_CONSOLE_ORIGINS` and
+ * create-signkit's `--console-url`), without credentials or fragment, so a
  * misconfigured value can never send a browser to another scheme or carry a
  * secret. Returns the normalized URL, or null when the value is not
  * acceptable.
@@ -13,8 +17,11 @@ export function parseConsoleUrl(value: string): string | null {
 	} catch {
 		return null;
 	}
+	const secure: boolean = parsed.protocol === 'https:';
+	const loopbackHttp: boolean =
+		parsed.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(parsed.hostname);
 	if (
-		parsed.protocol !== 'https:' ||
+		(!secure && !loopbackHttp) ||
 		parsed.username !== '' ||
 		parsed.password !== '' ||
 		parsed.hash !== '' ||
