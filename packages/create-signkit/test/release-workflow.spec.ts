@@ -42,10 +42,10 @@ describe('release-cloudflare-bundle workflow', () => {
 		expect(yaml).not.toMatch(/^\s*run:\s*pnpm publish\b/m);
 		expect(yaml).not.toMatch(/npm install --prefix/);
 		expect(yaml).not.toMatch(/npm@\^/);
-		expect(rootPackage.devDependencies.npm).toBe('12.0.2');
+		expect(rootPackage.devDependencies.npm).toBe('12.2.0');
 		expect(createPackage.bin).toEqual({ 'create-signkit': 'dist/bin.js' });
-		expect(lockfile).toMatch(/npm:\n\s+specifier: 12\.0\.2\n\s+version: 12\.0\.2/);
-		expect(lockfile).toMatch(/npm@12\.0\.2:\n\s+resolution: \{integrity: sha512-/);
+		expect(lockfile).toMatch(/npm:\n\s+specifier: 12\.2\.0\n\s+version: 12\.2\.0/);
+		expect(lockfile).toMatch(/npm@12\.2\.0:\n\s+resolution: \{integrity: sha512-/);
 		expect(yaml).toMatch(/selected="\$\(pnpm exec which npm\)"/);
 		// Regression: the selected CLI must be normalized to an absolute path
 		// at selection time; the publish step runs in packages/create-signkit
@@ -201,10 +201,10 @@ describe('release-cloudflare-bundle workflow', () => {
 			/actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1/
 		);
 		expect(combined).toMatch(
-			/actions\/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\.0\.0/
+			/actions\/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7\.1\.0/
 		);
 		expect(combined).toMatch(
-			/pnpm\/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6\.1\.0/
+			/pnpm\/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\.1\.1/
 		);
 		expect(combined).toMatch(
 			/dtolnay\/rust-toolchain@688313b0823df1393bcebb1b4add0438a6d36884 # 1\.88\.0/
