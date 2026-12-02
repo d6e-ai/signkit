@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Breaking: the move to console-only operation ships as a major release, SignKit 1.0.0 (app and Rust CLI) together with create-signkit 1.0.0. The version numbers are set in the release preparation commit.
+## [1.0.0] - 2026-12-02
+
+Breaking: the move to console-only operation ships as a major release, SignKit 1.0.0 (app and Rust CLI) together with create-signkit 1.0.0 ([#307](https://github.com/d6e-ai/signkit/pull/307)). Update create-signkit to 1.0 before upgrading a server; earlier create-signkit versions refuse this release without changing anything.
 
 ### Removed
 
@@ -14,7 +16,8 @@ Breaking: the move to console-only operation ships as a major release, SignKit 1
 
 ### Added
 
-- A sender can let a signer be changed (`allowSignerChange` on a ready signer, `readiness.signerChange` in capabilities). Before opening the documents, that signer can hand the request to someone else from the signing page or `POST /api/v1/recipient/signer-change`: the old link stops working, the new signer is mailed their own with the same expiry, `recipient.signer_changed` is recorded, and operators see the earlier signer in `signerChanges`. Apply D1 migration 0063 (PostgreSQL 0059) before this version. See [signer change](docs/architecture/recipient-signer-change.md).
+- A sender can let a signer be changed (`allowSignerChange` on a ready signer, `readiness.signerChange` in capabilities). Before opening the documents, that signer can hand the request to someone else from the signing page or `POST /api/v1/recipient/signer-change`: the old link stops working, the new signer is mailed their own with the same expiry, `recipient.signer_changed` is recorded, and operators see the earlier signer in `signerChanges`. Apply D1 migration 0063 (PostgreSQL 0059) before this version. See [signer change](docs/architecture/recipient-signer-change.md) ([#315](https://github.com/d6e-ai/signkit/pull/315)).
+- A ready signer can carry an optional `signatureDisplayName` (1–200 characters, `readiness.signatureDisplayName` in capabilities), for when someone else, such as a legal department, receives the request but the agreement should show another name. The signing page suggests it as the typed signature, which the signer can edit and must confirm; delivery, recipient identity, contacts, and audit keep using the recipient's email and name. Apply D1 migration 0062 (PostgreSQL 0058) before this version. See [signature display name](docs/architecture/envelope-model.md#signature-display-name) ([#314](https://github.com/d6e-ai/signkit/pull/314)).
 
 ### Changed
 
@@ -24,10 +27,18 @@ Breaking: the move to console-only operation ships as a major release, SignKit 1
 - System capabilities report the operating console as `consoleUrl`.
 - `create-signkit` refuses to deploy or upgrade without the console settings: a new server enrolls with `D6E_ENROLLMENT_TOKEN`, and a server already registered passes `--console-url` and `--console-origins`. It also refuses a console URL whose origin is not among the console origins, checked after flags, state, and enrollment defaults are combined, because the server would send operators to a console whose API calls it refuses.
 - Release manifests use `schemaVersion` 2. create-signkit before 1.0 refuses them before changing anything, so it cannot activate SignKit 1.0 without the console settings: update create-signkit to 1.0 first, then upgrade. create-signkit 1.0 still installs schema 1 (SignKit 0.x) releases.
+- Default `Idempotency-Key` values from the browser and the Rust CLI are opaque random strings instead of UUIDv4; caller-supplied keys, UUIDv4 included, are still accepted. New PDF seal gateway receipt IDs are UUIDv7, and HSM and Vercel diagnostic request IDs are random hex; existing receipts stay readable ([#313](https://github.com/d6e-ai/signkit/pull/313)).
+- Japanese messages use half-width parentheses with a space, matching the d6e console ([#318](https://github.com/d6e-ai/signkit/pull/318)).
+- Publish `create-signkit` 1.0.0.
+- Dependency updates from dependabot for npm, the Rust CLI, and GitHub Actions; the release workflow now pins npm 12.2.0 ([#319](https://github.com/d6e-ai/signkit/pull/319)).
 
 ### Fixed
 
 - The contact API accepts a verified d6e-auth operator access token, as the documentation and OpenAPI already stated, so a d6e console can list, search, create, update, and delete the member's own contacts. API keys and every other bearer value are still refused.
+
+### Security
+
+- Operators now authenticate only with a d6e-auth access token minted for this server's client, or with an API key: the server's own sign-in and session cookie are gone. Operator access therefore rests on D6E Auth and the members' D6E Auth accounts; whoever controls a member's account can operate the servers that member belongs to, including issuing API keys, and the console needs D6E Auth to get a token. Recipient pages and API keys do not depend on it. The residual risks listed for 0.1.18 still apply.
 
 ## [0.1.18] - 2026-11-20
 
