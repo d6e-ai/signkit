@@ -11,6 +11,7 @@ import { fingerprintReopenRequest, reopenAuditPayloadJson } from '$lib/domain/co
 import { AuthoringFieldsIntegrityError } from '$lib/ports/envelope-field-store';
 import type { PublishReopenedEnvelopeCommand } from '$lib/ports/envelope-reopen-store';
 import { AesGcmRecipientCapabilitySealer } from '$lib/security/delivery-capability';
+import { D1EnvelopeApplicationStore } from './d1-envelope-application-store';
 import { D1EnvelopeFieldStore } from './d1-envelope-field-store';
 import { D1EnvelopeReadyStore } from './d1-envelope-ready-store';
 import { D1EnvelopeReopenStore } from './d1-envelope-reopen-store';
@@ -101,7 +102,9 @@ async function readyEnvelope(
 				name: 'Alice',
 				role: 'signer',
 				locale: 'en',
-				routingOrder: 1
+				routingOrder: 1,
+				signatureDisplayName: 'A. Director',
+				allowSignerChange: true
 			}
 		]
 	});
@@ -132,7 +135,7 @@ function insertField(sqlite: DatabaseSync, recipientId: string): void {
 
 describe('D1EnvelopeReopenStore SQLite integration', () => {
 	it('returns a ready envelope to draft, keeps recipients, deletes fields, and increments field_generation', async () => {
-		const { sqlite, ready, reopen, fields } = await fixture();
+		const { sqlite, database, ready, reopen, fields } = await fixture();
 		try {
 			const { readyAuditEventId, recipientId } = await readyEnvelope(ready);
 			insertField(sqlite, recipientId);
@@ -164,6 +167,17 @@ describe('D1EnvelopeReopenStore SQLite integration', () => {
 				outcome: 'published',
 				result: { envelopeId: ENVELOPE_ID, status: 'draft', generation: 1, fieldGeneration: 1 }
 			});
+
+			// A console fills the next ready from the reopened draft's detail read.
+			const detail = await new D1EnvelopeApplicationStore(database).readDetail(ENVELOPE_ID);
+			expect(detail?.envelope.status).toBe('draft');
+			expect(detail?.recipients).toEqual([
+				expect.objectContaining({
+					id: recipientId,
+					signatureDisplayName: 'A. Director',
+					allowSignerChange: true
+				})
+			]);
 
 			const after = sqlite
 				.prepare(

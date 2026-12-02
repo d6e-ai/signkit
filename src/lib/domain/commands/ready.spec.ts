@@ -5,7 +5,8 @@ import {
 	canonicalizeReadyRecipients,
 	fingerprintReadyRequest,
 	readyAuditPayloadJson,
-	validStoredReadyReceipt
+	validStoredReadyReceipt,
+	type ReadyCanonicalRecipient
 } from './ready';
 
 const ENVELOPE_ID: string = '01900000-0000-7000-8000-000000000001';
@@ -60,6 +61,34 @@ describe('ready command contract', () => {
 		expect(requestJson).toBe(GOLDEN_REQUEST_JSON);
 		expect(await fingerprintReadyRequest({ expectedGeneration: 2, recipients: canonical })).toBe(
 			GOLDEN_REQUEST_FINGERPRINT
+		);
+	});
+
+	it('changes the fingerprint only when a signer change is allowed', async () => {
+		const signer = {
+			email: 'a@example.com',
+			name: 'Alice',
+			role: 'signer',
+			locale: 'ja',
+			routingOrder: 1
+		} as const;
+		const fingerprint = (recipient: ReadyCanonicalRecipient): Promise<string> =>
+			fingerprintReadyRequest({
+				expectedGeneration: 2,
+				recipients: canonicalizeReadyRecipients([recipient])
+			});
+		const without: string = await fingerprint(signer);
+		expect(await fingerprint({ ...signer, allowSignerChange: undefined })).toBe(without);
+		expect(await fingerprint({ ...signer, allowSignerChange: true })).not.toBe(without);
+		expect(
+			canonicalReadyRequestJson({
+				expectedGeneration: 2,
+				recipients: canonicalizeReadyRecipients([
+					{ ...signer, signatureDisplayName: 'A. Director', allowSignerChange: true }
+				])
+			})
+		).toBe(
+			'{"expectedGeneration":2,"recipients":[{"email":"a@example.com","name":"Alice","role":"signer","locale":"ja","routingOrder":1,"signatureDisplayName":"A. Director","allowSignerChange":true}]}'
 		);
 	});
 

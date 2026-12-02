@@ -20,6 +20,8 @@ export const authoringCapabilities = {
 		actionableRoles: ['signer', 'approver'],
 		observerRoles: ['viewer'],
 		preSendOnlyRoles: ['prefill'],
+		signatureDisplayName: true,
+		signerChange: true,
 		concurrency: 'expected-generation',
 		idempotency: 'required'
 	},
@@ -67,6 +69,7 @@ export const authoringCapabilities = {
 		declineEndpoint: '/api/v1/signing/decline',
 		approveEndpoint: '/api/v1/signing/approve',
 		signEndpoint: '/api/v1/signing/sign',
+		signerChangeEndpoint: '/api/v1/signing/signer-change',
 		linkExchange: '/s/{capability}',
 		webSurface: '/{locale}/sign/{envelopeId}',
 		authentication: 'bearer-capability',
@@ -87,6 +90,7 @@ export const authoringCapabilities = {
 			signEndpoint: '/api/v1/recipient/sign',
 			approveEndpoint: '/api/v1/recipient/approve',
 			declineEndpoint: '/api/v1/recipient/decline',
+			signerChangeEndpoint: '/api/v1/recipient/signer-change',
 			authentication: 'recipient-bearer-capability-only'
 		},
 		roles: ['signer', 'approver', 'viewer'],

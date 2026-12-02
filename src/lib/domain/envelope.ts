@@ -54,6 +54,17 @@ export interface Recipient {
 	locale: 'en' | 'ja';
 	routingOrder: number;
 	status: RecipientStatus;
+	/**
+	 * Optional signer-only typed-signature suggestion entered by the sender.
+	 * Display text only; `email` and `name` remain the delivery, identity, and
+	 * audit values. Absent (not null) when the sender did not provide one.
+	 */
+	signatureDisplayName?: string;
+	/**
+	 * Present (and true) only when the sender lets this signer hand the request
+	 * to someone else before opening the documents.
+	 */
+	allowSignerChange?: true;
 }
 
 /**

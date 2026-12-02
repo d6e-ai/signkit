@@ -249,6 +249,78 @@ const FIELD_GEOMETRY: Record<string, unknown> = {
 	additionalProperties: false
 };
 
+const SIGNATURE_DISPLAY_NAME: Record<string, unknown> = {
+	type: 'string',
+	minLength: 1,
+	maxLength: 200,
+	description:
+		'Optional, signer-only plain-text typed-signature suggestion (trimmed, no control characters). ' +
+		'Omitted when absent. Display text only and never verified: the recipient email and name remain ' +
+		'the delivery, identity, and audit values. The signer sees it prefilled, may edit it, and must ' +
+		'confirm; submitted signature field values are always the signer-submitted values. Advertised by ' +
+		'`readiness.signatureDisplayName` in system capabilities.'
+};
+
+const RECIPIENT_EMAIL: Record<string, unknown> = {
+	type: 'string',
+	format: 'email',
+	maxLength: 320,
+	pattern:
+		"^(?:[A-Za-z0-9_'+-]+\\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$"
+};
+
+const ALLOW_SIGNER_CHANGE: Record<string, unknown> = {
+	type: 'boolean',
+	description:
+		'Optional and signer-only. `true` lets this signer hand the request to someone else before ' +
+		'opening the documents; `false` is the same as leaving it out. Advertised by ' +
+		'`readiness.signerChange` in system capabilities.'
+};
+
+const SIGNER_CHANGE_REQUEST: Record<string, unknown> = {
+	required: true,
+	content: {
+		'application/json': {
+			schema: {
+				type: 'object',
+				additionalProperties: false,
+				required: ['envelopeId', 'recipientId', 'name', 'email'],
+				properties: {
+					envelopeId: { type: 'string', format: 'uuid' },
+					recipientId: { type: 'string', format: 'uuid' },
+					name: { type: 'string', minLength: 1, maxLength: 200 },
+					email: RECIPIENT_EMAIL
+				}
+			}
+		}
+	}
+};
+
+const SIGNER_CHANGE_DESCRIPTION: string =
+	'Hands an unopened request to someone else when the sender allowed it. The recipient keeps its ' +
+	'ID, role, routing order, and fields; its name and email become the new signer’s. The presented ' +
+	'capability stops working and the new signer is mailed their own, with the same expiry. Refused ' +
+	'with 409 when not allowed, already opened, changed too many times, or when the email address ' +
+	'already belongs to this envelope.';
+
+const SIGNER_CHANGE_RECEIPT: Record<string, unknown> = {
+	type: 'object',
+	required: ['signerChanged'],
+	additionalProperties: false,
+	properties: {
+		signerChanged: {
+			type: 'object',
+			required: ['envelopeId', 'recipientId', 'changedAt'],
+			additionalProperties: false,
+			properties: {
+				envelopeId: { type: 'string', format: 'uuid' },
+				recipientId: { type: 'string', format: 'uuid' },
+				changedAt: { type: 'string', format: 'date-time' }
+			}
+		}
+	}
+};
+
 const ENVELOPE_RECIPIENT: Record<string, unknown> = {
 	type: 'object',
 	description:
@@ -270,6 +342,24 @@ const ENVELOPE_RECIPIENT: Record<string, unknown> = {
 		status: {
 			type: 'string',
 			enum: ['pending', 'viewed', 'completed', 'declined']
+		},
+		signatureDisplayName: SIGNATURE_DISPLAY_NAME,
+		allowSignerChange: ALLOW_SIGNER_CHANGE,
+		signerChanges: {
+			type: 'array',
+			description:
+				'Earlier signers of this recipient, oldest first; omitted when there are none. The ' +
+				'recipient name and email are those of the current signer.',
+			items: {
+				type: 'object',
+				required: ['changedAt', 'previousName', 'previousEmail'],
+				additionalProperties: false,
+				properties: {
+					changedAt: { type: 'string', format: 'date-time' },
+					previousName: { type: 'string' },
+					previousEmail: { type: 'string' }
+				}
+			}
 		}
 	},
 	additionalProperties: false
@@ -525,17 +615,13 @@ const READY_ENVELOPE_REQUEST: Record<string, unknown> = {
 				required: ['email', 'name', 'role', 'locale', 'routingOrder'],
 				additionalProperties: false,
 				properties: {
-					email: {
-						type: 'string',
-						format: 'email',
-						maxLength: 320,
-						pattern:
-							"^(?:[A-Za-z0-9_'+-]+\\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$"
-					},
+					email: RECIPIENT_EMAIL,
 					name: { type: 'string', minLength: 1, maxLength: 200 },
 					role: { type: 'string', enum: ['signer', 'approver', 'viewer', 'cc'] },
 					locale: { type: 'string', enum: ['en', 'ja'] },
-					routingOrder: { type: 'integer', minimum: 1, maximum: 1000 }
+					routingOrder: { type: 'integer', minimum: 1, maximum: 1000 },
+					signatureDisplayName: SIGNATURE_DISPLAY_NAME,
+					allowSignerChange: ALLOW_SIGNER_CHANGE
 				}
 			}
 		}
@@ -3159,6 +3245,18 @@ export function openApiDocument(): Record<string, unknown> {
 					responses: jsonResponse('200', 'Decline receipt', { type: 'object' })
 				})
 			},
+			'/api/v1/recipient/signer-change': {
+				post: op({
+					summary: 'Hand the request to another signer without a browser',
+					operationId: 'changeSignerRecipientCli',
+					description: SIGNER_CHANGE_DESCRIPTION,
+					tags: ['Signing'],
+					security: [{ RecipientCapability: [] }],
+					parameters: [idempotencyHeader],
+					requestBody: SIGNER_CHANGE_REQUEST,
+					responses: jsonResponse('200', 'Signer change receipt', SIGNER_CHANGE_RECEIPT)
+				})
+			},
 			'/api/v1/signing/context': {
 				get: op({
 					summary: 'Read recipient signing context',
@@ -3195,6 +3293,18 @@ export function openApiDocument(): Record<string, unknown> {
 					security: [{ RecipientCapability: [] }],
 					requestBody: JSON_BODY,
 					responses: jsonResponse('200', 'Decline receipt', { type: 'object' })
+				})
+			},
+			'/api/v1/signing/signer-change': {
+				post: op({
+					summary: 'Hand the request to another signer',
+					operationId: 'changeSignerSigning',
+					description: SIGNER_CHANGE_DESCRIPTION,
+					tags: ['Signing'],
+					security: [{ RecipientSessionCookie: [] }],
+					parameters: [idempotencyHeader],
+					requestBody: SIGNER_CHANGE_REQUEST,
+					responses: jsonResponse('200', 'Signer change receipt', SIGNER_CHANGE_RECEIPT)
 				})
 			},
 			'/api/v1/signing/approve': {

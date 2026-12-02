@@ -19,6 +19,16 @@ export interface PublicRecipientAccessContext {
 	envelopeId: string;
 	recipientId: string;
 	recipientName: string;
+	/**
+	 * Optional typed-signature suggestion for signers only; omitted when absent.
+	 * Not a verified identity: `recipientName` stays the identity label.
+	 */
+	signatureDisplayName?: string;
+	/**
+	 * Present only while a signer may hand the request to someone else: the sender
+	 * allowed it, the signer has not opened the documents, and changes remain.
+	 */
+	signerChangeAvailable?: true;
 	role: RecipientSigningContext['recipientRole'];
 	locale: RecipientSigningContext['recipientLocale'];
 	recipientStatus: RecipientSigningContext['recipientStatus'];
@@ -34,6 +44,14 @@ export function toPublicRecipientAccess(
 		envelopeId: context.envelopeId,
 		recipientId: context.recipientId,
 		recipientName: context.recipientName,
+		...(context.recipientRole === 'signer' && context.signatureDisplayName !== undefined
+			? { signatureDisplayName: context.signatureDisplayName }
+			: {}),
+		...(context.recipientRole === 'signer' &&
+		context.recipientStatus === 'pending' &&
+		context.signerChangeAvailable === true
+			? { signerChangeAvailable: true as const }
+			: {}),
 		role: context.recipientRole,
 		locale: context.recipientLocale,
 		recipientStatus: context.recipientStatus,

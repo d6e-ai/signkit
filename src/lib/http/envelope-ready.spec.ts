@@ -6,6 +6,7 @@ import type {
 } from '$lib/application/envelopes/ready';
 import {
 	createEnvelopeReadyHandler,
+	readySchema,
 	type EnvelopeReadyApplicationResolver
 } from './envelope-ready';
 import { createHttpRequestEvent, instanceScopedLocals } from './http-handler-test-support';
@@ -259,4 +260,31 @@ describe('envelope ready HTTP handler', () => {
 		expect(response.headers.get('idempotency-replayed')).toBe('true');
 		expect(JSON.stringify(await response.json())).not.toContain('archive');
 	});
+});
+
+describe('signer settings in the ready schema', () => {
+	const recipient = {
+		email: 'a@example.com',
+		name: 'Alice',
+		role: 'signer',
+		locale: 'ja',
+		routingOrder: 1
+	};
+	const parse = (overrides: Record<string, unknown>) =>
+		readySchema.safeParse({ expectedGeneration: 1, recipients: [{ ...recipient, ...overrides }] });
+
+	it('treats a false signer change permission as absent', () => {
+		expect(parse({ allowSignerChange: true }).data?.recipients[0].allowSignerChange).toBe(true);
+		expect(parse({ allowSignerChange: false }).data?.recipients[0].allowSignerChange).toBe(
+			undefined
+		);
+		expect(parse({}).data?.recipients[0].allowSignerChange).toBe(undefined);
+	});
+
+	it.each([{ allowSignerChange: true, role: 'approver' }, { allowSignerChange: 'yes' }])(
+		'refuses %j',
+		(overrides) => {
+			expect(parse(overrides).success).toBe(false);
+		}
+	);
 });

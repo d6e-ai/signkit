@@ -1,6 +1,10 @@
 import { sha256TextHex } from '$lib/domain/audit';
 import type { Recipient, RecipientRole } from '$lib/domain/envelope';
-import { normalizeRecipientEmail, normalizeRecipientName } from '$lib/domain/recipient-identity';
+import {
+	normalizeRecipientEmail,
+	normalizeRecipientName,
+	normalizeSignatureDisplayName
+} from '$lib/domain/recipient-identity';
 
 export interface ReadyCanonicalRecipient {
 	email: string;
@@ -8,6 +12,13 @@ export interface ReadyCanonicalRecipient {
 	role: RecipientRole;
 	locale: 'en' | 'ja';
 	routingOrder: number;
+	/**
+	 * Optional signer-only typed-signature suggestion. Never an identity claim;
+	 * omitted (not null) when absent so pre-existing fingerprints are unchanged.
+	 */
+	signatureDisplayName?: string;
+	/** Signer-only permission; omitted (not false) when absent, for the same reason. */
+	allowSignerChange?: true;
 }
 
 export interface ReadyCanonicalRequest {
@@ -43,13 +54,20 @@ export function canonicalizeReadyRecipients(
 	recipients: readonly ReadyCanonicalRecipient[]
 ): readonly ReadyCanonicalRecipient[] {
 	const canonical: ReadyCanonicalRecipient[] = recipients.map(
-		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient => ({
-			email: normalizeRecipientEmail(recipient.email),
-			name: normalizeRecipientName(recipient.name),
-			role: recipient.role,
-			locale: recipient.locale,
-			routingOrder: recipient.routingOrder
-		})
+		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient =>
+			withOptionalSignerSettings(
+				{
+					email: normalizeRecipientEmail(recipient.email),
+					name: normalizeRecipientName(recipient.name),
+					role: recipient.role,
+					locale: recipient.locale,
+					routingOrder: recipient.routingOrder
+				},
+				recipient.signatureDisplayName === undefined
+					? undefined
+					: normalizeSignatureDisplayName(recipient.signatureDisplayName),
+				recipient.allowSignerChange
+			)
 	);
 	canonical.sort(
 		(left: ReadyCanonicalRecipient, right: ReadyCanonicalRecipient): number =>
@@ -61,14 +79,21 @@ export function canonicalizeReadyRecipients(
 }
 
 export function canonicalReadyRequestJson(request: ReadyCanonicalRequest): string {
+	// Optional keys are appended only when present, so requests without them
+	// keep the exact canonical JSON (and hash) they had before the keys existed.
 	const recipients: ReadyCanonicalRecipient[] = request.recipients.map(
-		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient => ({
-			email: recipient.email,
-			name: recipient.name,
-			role: recipient.role,
-			locale: recipient.locale,
-			routingOrder: recipient.routingOrder
-		})
+		(recipient: ReadyCanonicalRecipient): ReadyCanonicalRecipient =>
+			withOptionalSignerSettings(
+				{
+					email: recipient.email,
+					name: recipient.name,
+					role: recipient.role,
+					locale: recipient.locale,
+					routingOrder: recipient.routingOrder
+				},
+				recipient.signatureDisplayName,
+				recipient.allowSignerChange
+			)
 	);
 	return JSON.stringify({
 		expectedGeneration: request.expectedGeneration,
@@ -109,13 +134,19 @@ export async function validStoredReadyReceipt(
 	}
 	const requestFingerprint: string = await fingerprintReadyRequest({
 		expectedGeneration: row.expectedGeneration,
-		recipients: recipients.map((recipient: Recipient): ReadyCanonicalRecipient => ({
-			email: recipient.email,
-			name: recipient.name,
-			role: recipient.role,
-			locale: recipient.locale,
-			routingOrder: recipient.routingOrder
-		}))
+		recipients: recipients.map((recipient: Recipient): ReadyCanonicalRecipient =>
+			withOptionalSignerSettings(
+				{
+					email: recipient.email,
+					name: recipient.name,
+					role: recipient.role,
+					locale: recipient.locale,
+					routingOrder: recipient.routingOrder
+				},
+				recipient.signatureDisplayName,
+				recipient.allowSignerChange
+			)
+		)
 	});
 	const expectedAuditPayload: string = readyAuditPayloadJson({
 		commitSha: row.commitSha,
@@ -127,4 +158,16 @@ export async function validStoredReadyReceipt(
 		}))
 	});
 	return requestFingerprint === row.requestHash && expectedAuditPayload === row.auditPayloadJson;
+}
+
+function withOptionalSignerSettings(
+	recipient: ReadyCanonicalRecipient,
+	signatureDisplayName: string | undefined,
+	allowSignerChange: true | undefined
+): ReadyCanonicalRecipient {
+	return {
+		...recipient,
+		...(signatureDisplayName === undefined ? {} : { signatureDisplayName }),
+		...(allowSignerChange === true ? { allowSignerChange } : {})
+	};
 }

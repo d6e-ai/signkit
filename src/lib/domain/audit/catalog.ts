@@ -37,6 +37,9 @@ export const AUDIT_EVENT_CATALOG: Readonly<
 	// D1 0036 / Postgres 0034. HTTP reissue is session-only (user); agent is
 	// catalogued for hashes so a later agent writer cannot mint an invisible actor.
 	'recipient.capability_reissued': { actorTypes: ['user', 'agent'] },
+	// D1 0063 / Postgres 0059. The signer handed the request to someone else; the
+	// payload carries no name or address.
+	'recipient.signer_changed': { actorTypes: ['recipient'] },
 	// D1 0034. System expiry drain; webhook-subscribable like other catalog events.
 	'envelope.expired': { actorTypes: ['system'] },
 	// D1 0055 / Postgres 0051. Completion access reissue after exhausted mail;

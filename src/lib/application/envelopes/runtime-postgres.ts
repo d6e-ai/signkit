@@ -13,6 +13,11 @@ import { PostgresEnvelopeUploadedDocumentStore } from '$lib/adapters/db/postgres
 import { PostgresRecipientAccessStore } from '$lib/adapters/db/postgres-recipient-access-store';
 import { PostgresRecipientFieldDeclarationStore } from '$lib/adapters/db/postgres-recipient-field-declaration-store';
 import { PostgresRecipientApproveStore } from '$lib/adapters/db/postgres-recipient-approve-store';
+import { PostgresRecipientSignerChangeStore } from '$lib/adapters/db/postgres-recipient-signer-change-store';
+import {
+	RecipientSignerChangeApplication,
+	type RecipientSignerChangeApplicationPort
+} from '$lib/application/signing/recipient-signer-change';
 import { PostgresRecipientDeclineStore } from '$lib/adapters/db/postgres-recipient-decline-store';
 import { PostgresRecipientDeclinedReceiptStore } from '$lib/adapters/db/postgres-recipient-declined-receipt-store';
 import { PostgresRecipientCompletedReceiptStore } from '$lib/adapters/db/postgres-recipient-completed-receipt-store';
@@ -196,6 +201,17 @@ export function resolvePostgresRecipientViewedApplication(
 	return new RecipientViewedApplication(
 		resources.recipientAccessApplication,
 		new PostgresRecipientViewStore(resources.sql)
+	);
+}
+
+export function resolvePostgresRecipientSignerChangeApplication(
+	databaseUrl: string,
+	sealer: RecipientCapabilitySealer
+): RecipientSignerChangeApplicationPort {
+	const resources: PostgresRuntimeResources = resolvePostgresResources(databaseUrl);
+	return new RecipientSignerChangeApplication(
+		new PostgresRecipientSignerChangeStore(resources.sql),
+		sealer
 	);
 }
 

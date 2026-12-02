@@ -80,7 +80,30 @@ describe('RecipientAccessService', () => {
 });
 
 describe('toPublicRecipientAccess', () => {
-	it('exposes the sender-provided name only on the capability-bound public context', () => {
+	it('keeps the signature suggestion separate from the identity for a signer', () => {
+		const signer = { ...activeContext, signatureDisplayName: 'A. Director' };
+		expect(toPublicRecipientAccess(signer)).toMatchObject({
+			recipientName: 'Recipient',
+			signatureDisplayName: 'A. Director'
+		});
+		expect(toPublicRecipientAccess({ ...signer, recipientRole: 'approver' })).not.toHaveProperty(
+			'signatureDisplayName'
+		);
+	});
+
+	it('offers a signer change only to a signer who has not opened the request', () => {
+		const signer = { ...activeContext, signerChangeAvailable: true as const };
+		expect(toPublicRecipientAccess(signer)).toMatchObject({ signerChangeAvailable: true });
+		for (const context of [
+			activeContext,
+			{ ...signer, recipientStatus: 'viewed' as const },
+			{ ...signer, recipientRole: 'approver' as const }
+		]) {
+			expect(toPublicRecipientAccess(context)).not.toHaveProperty('signerChangeAvailable');
+		}
+	});
+
+	it('exposes only capability-bound public context fields', () => {
 		const access = toPublicRecipientAccess(activeContext);
 		expect(access).toEqual({
 			envelopeId: 'env_1',

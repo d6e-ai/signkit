@@ -12,6 +12,10 @@ Breaking: the move to console-only operation ships as a major release, SignKit 1
 
 - Standalone operation. SignKit is operated only from a d6e console (`SIGNKIT_CONSOLE_URL`, `SIGNKIT_CONSOLE_ORIGINS`): the server's own operator pages (dashboard, envelopes, settings, setup, signed-out), its sign-in (`/auth/*`) and operator session cookie, invitation acceptance by the emailed link (`/invitations/accept` and `POST /api/v1/instance/invitations/accept`), and SignKit's own invitation email are removed. The server renders only the recipient pages (`/s`, `/sign`, `/c`); every other page path redirects to the console, or answers 503 without one. Operators authenticate with a d6e-auth access token; automation keeps using API keys.
 
+### Added
+
+- A sender can let a signer be changed (`allowSignerChange` on a ready signer, `readiness.signerChange` in capabilities). Before opening the documents, that signer can hand the request to someone else from the signing page or `POST /api/v1/recipient/signer-change`: the old link stops working, the new signer is mailed their own with the same expiry, `recipient.signer_changed` is recorded, and operators see the earlier signer in `signerChanges`. Apply D1 migration 0063 (PostgreSQL 0059) before this version. See [signer change](docs/architecture/recipient-signer-change.md).
+
 ### Changed
 
 - The PDF seal authority's engine and validator containers can be placed with an optional `SEAL_LOCATION_HINT` (a Durable Object location hint), and the release command can deploy a subset of roles with `--only`.

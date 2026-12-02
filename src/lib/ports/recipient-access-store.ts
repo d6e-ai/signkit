@@ -4,6 +4,13 @@ export interface RecipientSigningContext {
 	envelopeId: string;
 	recipientId: string;
 	recipientName: string;
+	/**
+	 * Optional sender-entered typed-signature suggestion for signers. Display
+	 * text only, never verified identity; omitted when absent.
+	 */
+	signatureDisplayName?: string;
+	/** Present when this signer may still hand the request to someone else. */
+	signerChangeAvailable?: true;
 	recipientLocale: 'en' | 'ja';
 	recipientRole: RecipientRole;
 	recipientStatus: RecipientStatus;

@@ -28,7 +28,7 @@ cover `timestamp.body` as `v1=<hex>`. The OpenAPI document enumerates the live `
 including capability reissue aliases, operator evidence/PDF aliases, signature-asset upload, and
 public `?format=pdf`. Stable events include `envelope.created`, `draft.revision_created`,
 `envelope.ready`, `envelope.fields_placed`, `envelope.sent`, `recipient.viewed`, `recipient.signed`,
-`recipient.declined`, `recipient.approved`, `recipient.capability_reissued`, `envelope.completed`,
+`recipient.declined`, `recipient.approved`, `recipient.capability_reissued`, `recipient.signer_changed`, `envelope.completed`,
 `envelope.completion_artifact_published`, `envelope.voided`, and `envelope.expired`.
 
 ## Rust CLI architecture (`signkit`)

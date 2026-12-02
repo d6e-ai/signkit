@@ -39,6 +39,19 @@ const row = {
 };
 
 describe('D1RecipientAccessStore', () => {
+	it.each([
+		[1, true],
+		[0, undefined],
+		[null, undefined]
+	])('maps signer change availability %s', async (stored, expected) => {
+		const fake = fakeD1({ ...row, recipient_signer_change_available: stored });
+		const context = await new D1RecipientAccessStore(fake.database).findActiveByTokenHash(
+			'hash-1',
+			'2026-09-11T00:00:00.000Z'
+		);
+		expect(context?.signerChangeAvailable).toBe(expected);
+	});
+
 	it('resolves through the global hash index with envelope-safe joins and fail-closed predicates', async () => {
 		const fake = fakeD1(row);
 		const store = new D1RecipientAccessStore(fake.database);

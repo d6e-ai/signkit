@@ -20,7 +20,7 @@
 		onRetryPendingChange?: (pending: boolean) => void;
 		onTerminalFailure?: () => void;
 		fetch?: typeof fetch;
-		/** Mints the opaque `Idempotency-Key`; defaults to a UUIDv4. */
+		/** Mints the opaque `Idempotency-Key` for this mutation. */
 		newIdempotencyKey?: () => string;
 		document?: {
 			visibilityState: DocumentVisibilityState;
@@ -174,7 +174,7 @@
 		role: string;
 		pageState: string;
 		fetch?: typeof fetch;
-		/** Mints the opaque `Idempotency-Key`; defaults to a UUIDv4. */
+		/** Mints the opaque `Idempotency-Key` for this mutation. */
 		newIdempotencyKey?: () => string;
 		onStatusChange?: (status: RecipientDeclineStatus) => void;
 		onSuccess?: () => void;
@@ -328,7 +328,7 @@
 		pageState: string;
 		recipientStatus?: string | (() => string);
 		fetch?: typeof fetch;
-		/** Mints the opaque `Idempotency-Key`; defaults to a UUIDv4. */
+		/** Mints the opaque `Idempotency-Key` for this mutation. */
 		newIdempotencyKey?: () => string;
 		onStatusChange?: (status: RecipientApproveStatus) => void;
 		onSuccess?: (info?: { replayed: boolean; receipt?: RecipientApproveReceipt }) => void;
@@ -511,7 +511,7 @@
 		pageState: string;
 		recipientStatus?: string | (() => string);
 		fetch?: typeof fetch;
-		/** Mints the opaque `Idempotency-Key`; defaults to a UUIDv4. */
+		/** Mints the opaque `Idempotency-Key` for this mutation. */
 		newIdempotencyKey?: () => string;
 		onStatusChange?: (status: RecipientSignStatus) => void;
 		onSuccess?: (info?: { replayed: boolean; receipt?: RecipientSignReceipt }) => void;
@@ -828,6 +828,7 @@
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import PdfDocumentView, { type PdfRenderedPage } from '$lib/components/pdf-document-view.svelte';
 	import SignatureCanvas from '$lib/components/signature-canvas.svelte';
+	import SignerChangePanel from '$lib/components/signer-change-panel.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -860,6 +861,27 @@
 				? `/sign/${data.access.envelopeId}/agreement.pdf`
 				: `/sign/${data.access.envelopeId}/documents/${selectedDocument.documentId}.pdf`
 			: ''
+	);
+
+	/** Set once the signer decides to sign rather than hand the request on. */
+	let signSelf = $state(false);
+	let signerChanged = $state(false);
+	const choosesSigner: boolean = $derived(
+		data.state === 'active' &&
+			data.access.signerChangeAvailable === true &&
+			data.access.recipientStatus === 'pending' &&
+			!signSelf
+	);
+	const documentLinks = $derived(
+		data.state !== 'active'
+			? []
+			: data.documents.map((document) => ({
+					title: document.title,
+					href:
+						data.source === 'legacy'
+							? `/sign/${data.access.envelopeId}/agreement.pdf`
+							: `/sign/${data.access.envelopeId}/documents/${document.documentId}.pdf`
+				}))
 	);
 
 	let viewRecorded = $state(false);
@@ -909,7 +931,9 @@
 	let placedFields = $derived(data.state === 'active' ? data.fields : []);
 	let isSigner = $derived(data.state === 'active' && data.access.role === 'signer');
 	let isApprover = $derived(data.state === 'active' && data.access.role === 'approver');
-	let canAct = $derived((isSigner || isApprover) && !isDeclined && !isSigned && !isApproved);
+	let canAct = $derived(
+		(isSigner || isApprover) && !isDeclined && !isSigned && !isApproved && !signerChanged
+	);
 	let fieldsEditable = $derived(
 		isSigner &&
 			!isSigned &&
@@ -1247,14 +1271,13 @@
 		await approveController?.confirmApprove();
 	}
 
-	onMount(() => {
+	let cleanupViewed: () => void = () => {};
+
+	/** Opening the documents for signing; records the first view. */
+	function startViewed(): void {
 		if (data.state !== 'active') return;
-
-		ensureDeclineController();
-		approveController ??= buildApproveController();
-		signController ??= buildSignController();
-
-		const cleanupViewed = initRecipientViewed({
+		cleanupViewed();
+		cleanupViewed = initRecipientViewed({
 			envelopeId: data.access.envelopeId,
 			recipientId: data.access.recipientId,
 			initialStatus: data.access.recipientStatus,
@@ -1274,6 +1297,17 @@
 				liveMessage = m.signing_view_failed();
 			}
 		});
+	}
+
+	onMount(() => {
+		if (data.state !== 'active') return;
+
+		ensureDeclineController();
+		approveController ??= buildApproveController();
+		signController ??= buildSignController();
+
+		// A signer who may hand the request on has not opened it yet.
+		if (!choosesSigner) startViewed();
 
 		return () => {
 			cleanupViewed();
@@ -1391,6 +1425,9 @@
 				envelopeId={data.state === 'active' ? data.access.envelopeId : ''}
 				recipientId={data.state === 'active' ? data.access.recipientId : ''}
 				recipientName={data.state === 'active' ? data.access.recipientName : ''}
+				signatureDisplayName={data.state === 'active'
+					? data.access.signatureDisplayName
+					: undefined}
 				label="{field.label} — {fieldTypeLabel(field.fieldType)}"
 				triggerClass="size-full min-h-0 justify-center rounded-md border-2 border-dashed border-primary/60 bg-primary/5 px-1 text-center"
 				{invalid}
@@ -1504,7 +1541,7 @@
 				</div>
 				<div class="flex flex-wrap items-center gap-2">
 					<Badge variant="outline">{roleLabel(data.access.role)}</Badge>
-					{#if !isSigned && !isApproved}
+					{#if !isSigned && !isApproved && !signerChanged}
 						<Badge variant="secondary">{statusLabel(data.access.recipientStatus)}</Badge>
 					{/if}
 					<p class="text-sm text-muted-foreground">
@@ -1526,139 +1563,152 @@
 				>
 			</header>
 
-			<section aria-labelledby="agreement-documents" class="flex w-full flex-col gap-4">
-				<div>
-					<h2 id="agreement-documents" class="text-xl font-semibold tracking-tight">
-						{m.signing_documents_title()}
-					</h2>
-					<p class="text-sm text-muted-foreground">{m.signing_documents_description()}</p>
-				</div>
-				{#if data.state === 'active' && data.documents.length > 1}
-					<nav class="flex flex-wrap gap-2" aria-label={m.signing_document_switcher()}>
-						{#each data.documents as document (document.documentId)}
-							<Button
-								size="sm"
-								variant={selectedDocument?.documentId === document.documentId
-									? 'default'
-									: 'outline'}
-								aria-pressed={selectedDocument?.documentId === document.documentId}
-								onclick={() => selectDocument(document.documentId)}
-							>
-								{document.title}
-							</Button>
-						{/each}
-					</nav>
-				{/if}
-				{#if isSigner && placedFields.length > 0 && !isSigned}
-					<Card.Root>
-						<Card.Header><Card.Title>{m.signing_fields_title()}</Card.Title></Card.Header>
-						<Card.Content class="flex flex-col gap-3">
-							<div class="flex flex-wrap items-center justify-between gap-3">
-								<p class="text-sm" aria-live="polite">
-									{requiredFields.length === 0
-										? m.signing_no_manual_required_fields()
-										: m.signing_required_progress({
-												completed: String(requiredFields.length - missingRequiredFields.length),
-												total: String(requiredFields.length)
-											})}
-								</p>
-								{#if missingRequiredFields[0]}
-									<Button
-										size="sm"
-										variant="outline"
-										disabled={!fieldsEditable}
-										onclick={() => navigateToField(missingRequiredFields[0]!)}
-										>{m.signing_next_missing_field()}</Button
-									>
-								{/if}
-							</div>
-							<Progress
-								value={requiredFields.length > 0
-									? requiredFields.length - missingRequiredFields.length
-									: 1}
-								max={requiredFields.length || 1}
-								aria-label={m.signing_required_fields()}
-							/>
-							<Collapsible.Root>
-								<Collapsible.Trigger>
-									{#snippet child({ props })}<Button {...props} variant="ghost" size="sm"
-											>{m.signing_all_fields({ count: String(placedFields.length) })}</Button
-										>{/snippet}
-								</Collapsible.Trigger>
-								<Collapsible.Content class="pt-2">
-									<ul class="flex flex-col gap-1">
-										{#each placedFields as field (field.id)}
-											{@const done = !isFieldValueMissing(
-												{ ...field, required: true },
-												fieldValues[field.id]
-											)}
-											<li>
-												<Button
-													variant="ghost"
-													class="h-auto w-full justify-between gap-3 py-2 whitespace-normal"
-													disabled={!fieldsEditable}
-													onclick={() => navigateToField(field)}
-													aria-label={m.signing_field_navigate({
-														label: field.label,
-														document: fieldDocumentTitle(field),
-														page: String(field.geometry.page)
-													})}
-												>
-													<span class="flex min-w-0 flex-col items-start gap-1 text-left">
-														<span>{field.label}</span>
-														{#if isDateSignedField(field)}
-															<span class="text-xs [overflow-wrap:anywhere] text-muted-foreground"
-																>{field.dateTimeZone}</span
-															>
-														{/if}
-														<span class="text-xs text-muted-foreground"
-															>{fieldDocumentTitle(field)} · {m.signing_document_page({
-																page: String(field.geometry.page)
-															})}</span
-														>
-													</span>
-													<Badge variant={done ? 'secondary' : 'outline'}
-														>{isDateSignedField(field)
-															? m.signing_field_automatic()
-															: done
-																? m.signing_field_complete()
-																: field.required
-																	? m.signing_field_required()
-																	: m.signing_field_optional()}</Badge
+			{#if choosesSigner}
+				<SignerChangePanel
+					envelopeId={data.access.envelopeId}
+					recipientId={data.access.recipientId}
+					documents={documentLinks}
+					onsignself={() => {
+						signSelf = true;
+						startViewed();
+					}}
+					onchanged={() => (signerChanged = true)}
+				/>
+			{:else}
+				<section aria-labelledby="agreement-documents" class="flex w-full flex-col gap-4">
+					<div>
+						<h2 id="agreement-documents" class="text-xl font-semibold tracking-tight">
+							{m.signing_documents_title()}
+						</h2>
+						<p class="text-sm text-muted-foreground">{m.signing_documents_description()}</p>
+					</div>
+					{#if data.state === 'active' && data.documents.length > 1}
+						<nav class="flex flex-wrap gap-2" aria-label={m.signing_document_switcher()}>
+							{#each data.documents as document (document.documentId)}
+								<Button
+									size="sm"
+									variant={selectedDocument?.documentId === document.documentId
+										? 'default'
+										: 'outline'}
+									aria-pressed={selectedDocument?.documentId === document.documentId}
+									onclick={() => selectDocument(document.documentId)}
+								>
+									{document.title}
+								</Button>
+							{/each}
+						</nav>
+					{/if}
+					{#if isSigner && placedFields.length > 0 && !isSigned}
+						<Card.Root>
+							<Card.Header><Card.Title>{m.signing_fields_title()}</Card.Title></Card.Header>
+							<Card.Content class="flex flex-col gap-3">
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<p class="text-sm" aria-live="polite">
+										{requiredFields.length === 0
+											? m.signing_no_manual_required_fields()
+											: m.signing_required_progress({
+													completed: String(requiredFields.length - missingRequiredFields.length),
+													total: String(requiredFields.length)
+												})}
+									</p>
+									{#if missingRequiredFields[0]}
+										<Button
+											size="sm"
+											variant="outline"
+											disabled={!fieldsEditable}
+											onclick={() => navigateToField(missingRequiredFields[0]!)}
+											>{m.signing_next_missing_field()}</Button
+										>
+									{/if}
+								</div>
+								<Progress
+									value={requiredFields.length > 0
+										? requiredFields.length - missingRequiredFields.length
+										: 1}
+									max={requiredFields.length || 1}
+									aria-label={m.signing_required_fields()}
+								/>
+								<Collapsible.Root>
+									<Collapsible.Trigger>
+										{#snippet child({ props })}<Button {...props} variant="ghost" size="sm"
+												>{m.signing_all_fields({ count: String(placedFields.length) })}</Button
+											>{/snippet}
+									</Collapsible.Trigger>
+									<Collapsible.Content class="pt-2">
+										<ul class="flex flex-col gap-1">
+											{#each placedFields as field (field.id)}
+												{@const done = !isFieldValueMissing(
+													{ ...field, required: true },
+													fieldValues[field.id]
+												)}
+												<li>
+													<Button
+														variant="ghost"
+														class="h-auto w-full justify-between gap-3 py-2 whitespace-normal"
+														disabled={!fieldsEditable}
+														onclick={() => navigateToField(field)}
+														aria-label={m.signing_field_navigate({
+															label: field.label,
+															document: fieldDocumentTitle(field),
+															page: String(field.geometry.page)
+														})}
 													>
-												</Button>
-											</li>
+														<span class="flex min-w-0 flex-col items-start gap-1 text-left">
+															<span>{field.label}</span>
+															{#if isDateSignedField(field)}
+																<span class="text-xs [overflow-wrap:anywhere] text-muted-foreground"
+																	>{field.dateTimeZone}</span
+																>
+															{/if}
+															<span class="text-xs text-muted-foreground"
+																>{fieldDocumentTitle(field)} · {m.signing_document_page({
+																	page: String(field.geometry.page)
+																})}</span
+															>
+														</span>
+														<Badge variant={done ? 'secondary' : 'outline'}
+															>{isDateSignedField(field)
+																? m.signing_field_automatic()
+																: done
+																	? m.signing_field_complete()
+																	: field.required
+																		? m.signing_field_required()
+																		: m.signing_field_optional()}</Badge
+														>
+													</Button>
+												</li>
+											{/each}
+										</ul>
+									</Collapsible.Content>
+								</Collapsible.Root>
+							</Card.Content>
+						</Card.Root>
+					{/if}
+					{#key agreementPdfPath}
+						{@const documentId = selectedDocument?.documentId ?? null}
+						<PdfDocumentView
+							src={agreementPdfPath}
+							label={m.signing_document_label()}
+							expectedPageCount={selectedDocument?.pageCount ?? 1}
+							loadingLabel={m.signing_document_loading()}
+							errorTitle={m.signing_document_error_title()}
+							errorDescription={m.signing_document_error_description()}
+							openLabel={m.signing_document_open()}
+							onpages={pageReadyHandler(documentId)}
+						>
+							{#snippet overlay(page: PdfRenderedPage)}
+								<div id={`agreement-page-${page.pageNumber}`} class="absolute inset-0">
+									{#if isSigner && !isSigned}
+										{#each fieldsOnPage(page.pageNumber) as field (field.id)}
+											{@render fieldBox(field)}
 										{/each}
-									</ul>
-								</Collapsible.Content>
-							</Collapsible.Root>
-						</Card.Content>
-					</Card.Root>
-				{/if}
-				{#key agreementPdfPath}
-					{@const documentId = selectedDocument?.documentId ?? null}
-					<PdfDocumentView
-						src={agreementPdfPath}
-						label={m.signing_document_label()}
-						expectedPageCount={selectedDocument?.pageCount ?? 1}
-						loadingLabel={m.signing_document_loading()}
-						errorTitle={m.signing_document_error_title()}
-						errorDescription={m.signing_document_error_description()}
-						openLabel={m.signing_document_open()}
-						onpages={pageReadyHandler(documentId)}
-					>
-						{#snippet overlay(page: PdfRenderedPage)}
-							<div id={`agreement-page-${page.pageNumber}`} class="absolute inset-0">
-								{#if isSigner && !isSigned}
-									{#each fieldsOnPage(page.pageNumber) as field (field.id)}
-										{@render fieldBox(field)}
-									{/each}
-								{/if}
-							</div>
-						{/snippet}
-					</PdfDocumentView>
-				{/key}
-			</section>
+									{/if}
+								</div>
+							{/snippet}
+						</PdfDocumentView>
+					{/key}
+				</section>
+			{/if}
 
 			{#if isSigner && !isDeclined && (viewRecorded || data.access.recipientStatus === 'viewed')}
 				<section aria-label={m.signing_fields_title()} class="flex w-full flex-col gap-4">
