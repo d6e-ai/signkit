@@ -45,17 +45,17 @@
 		"test:watch": "vitest"
 	},
 	"dependencies": {
+		"cf": "1.0.0-beta.14",
 		"sigstore": "5.0.0",
 		"snappyjs": "0.7.0",
 		"tar": "^7.5.11",
-		"wrangler": "^4.131.2",
-		"cf": "1.0.0-beta.14"
+		"wrangler": "^4.135.0"
 	},
 	"devDependencies": {
 		"@sigstore/bundle": "5.0.0",
 		"@sigstore/protobuf-specs": "0.5.2",
 		"@sigstore/verify": "4.1.2",
-		"@types/node": "^26",
+		"@types/node": "^26.6.4",
 		"@types/snappyjs": "0.7.1",
 		"ajv": "^8.20.0",
 		"ajv-formats": "^3.0.1",
