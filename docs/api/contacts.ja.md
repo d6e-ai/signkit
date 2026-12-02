@@ -16,7 +16,7 @@
 
 ## データと更新
 
-公開される連絡先は `{ id, email, name, locale, version, createdAt, updatedAt }` です。`name` は表示名、`locale` は受信者の希望言語（`en` または `ja`）です。メールアドレスは受信者入力と同じ規則で空白除去と小文字化を行い、同じ所有者の中で一意にします。
+公開される連絡先は `{ id, email, name, locale, version, createdAt, updatedAt }` です。`name` は表示名、`locale` は受信者の希望言語 (`en` または `ja`) です。メールアドレスは受信者入力と同じ規則で空白除去と小文字化を行い、同じ所有者の中で一意にします。
 
 - 作成本文: `{ email, name, locale }`
 - 置換本文: `{ email, name, locale, expectedVersion }`
