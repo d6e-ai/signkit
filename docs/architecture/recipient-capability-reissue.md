@@ -9,7 +9,9 @@ Recipient capability reissue is implemented via
 the issuance ledger, delivery worker, and view-continuation semantics so that reissuing never
 silently redefines what a "capability" or a "view" means.
 
-A recipient is one stable identity for the life of an envelope. Reissuing invitation delivery to
+A recipient is one stable identity for the life of an envelope, except that a signer whom the sender
+lets be changed may pass an unopened request on ([signer change](recipient-signer-change.md)); the
+recipient row and its ID stay. Reissuing invitation delivery to
 that recipient — because a link expired, delivery failed terminally, or an operator asks to resend —
 never creates a new recipient or a new envelope-recipient graph entry; it produces a new capability
 for the existing recipient row. Capabilities for one recipient form an append-only lineage: each new

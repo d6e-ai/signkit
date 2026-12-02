@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import { describe, expect, it } from 'vitest';
+import { MAX_SIGNER_CHANGES } from '$lib/domain/signer-change';
 import { PostgresRecipientAccessStore } from './postgres-recipient-access-store';
 
 interface RecordedQuery {
@@ -55,7 +56,7 @@ describe('PostgresRecipientAccessStore', () => {
 			}
 		});
 		const query: RecordedQuery = database.queries[0];
-		expect(query.values).toEqual(['hash-1', '2026-09-11T00:00:00.000Z']);
+		expect(query.values).toEqual([MAX_SIGNER_CHANGES, 'hash-1', '2026-09-11T00:00:00.000Z']);
 		expect(query.text).toContain('envelope.id = recipient.envelope_id');
 		expect(query.text).toContain('recipient.capability_revoked_at IS NULL');
 		expect(query.text).toContain('recipient.capability_expires_at IS NOT NULL');

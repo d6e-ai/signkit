@@ -32,7 +32,12 @@ const recipientSchema = z
 		role: z.enum(recipientRoles),
 		locale: z.enum(['en', 'ja']),
 		routingOrder: z.number().int().min(1).max(1000),
-		signatureDisplayName: z.string().trim().max(200).refine(isValidSignatureDisplayName).optional()
+		signatureDisplayName: z.string().trim().max(200).refine(isValidSignatureDisplayName).optional(),
+		// `false` means the same as leaving the key out, so both share one fingerprint.
+		allowSignerChange: z
+			.boolean()
+			.optional()
+			.transform((value): true | undefined => (value === true ? true : undefined))
 	})
 	.strict();
 export const readySchema = z
@@ -58,6 +63,13 @@ export const readySchema = z
 					code: 'custom',
 					path: ['recipients', index, 'role'],
 					message: 'Prefill recipients are not supported in ready recipient graphs.'
+				});
+			}
+			if (recipient.allowSignerChange === true && recipient.role !== 'signer') {
+				context.addIssue({
+					code: 'custom',
+					path: ['recipients', index, 'allowSignerChange'],
+					message: 'A signer change can be allowed only for signer recipients.'
 				});
 			}
 			if (recipient.signatureDisplayName !== undefined && recipient.role !== 'signer') {

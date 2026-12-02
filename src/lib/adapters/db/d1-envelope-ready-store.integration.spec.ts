@@ -263,7 +263,11 @@ describe('D1EnvelopeReadyStore SQLite integration', () => {
 				idempotencyKey: 'ready-replay-1',
 				expectedGeneration: 1,
 				recipients: [
-					{ ...FIVE_RECIPIENTS[0], signatureDisplayName: 'A. Director' },
+					{
+						...FIVE_RECIPIENTS[0],
+						signatureDisplayName: 'A. Director',
+						allowSignerChange: true as const
+					},
 					...FIVE_RECIPIENTS.slice(1)
 				]
 			};
@@ -282,9 +286,18 @@ describe('D1EnvelopeReadyStore SQLite integration', () => {
 			});
 			expect(
 				sqlite
-					.prepare('SELECT name, signature_display_name FROM recipient WHERE email = ?')
+					.prepare(
+						'SELECT name, signature_display_name, signer_change_allowed FROM recipient WHERE email = ?'
+					)
 					.get('alice@example.com')
-			).toEqual({ name: 'Alice', signature_display_name: 'A. Director' });
+			).toEqual({
+				name: 'Alice',
+				signature_display_name: 'A. Director',
+				signer_change_allowed: 1
+			});
+			expect(
+				sqlite.prepare('SELECT SUM(signer_change_allowed) AS allowed FROM recipient').get()
+			).toEqual({ allowed: 1 });
 
 			const replay = await application.ready(USER_ACTOR, ENVELOPE_ID, input);
 			expect(replay).toEqual({

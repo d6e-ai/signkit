@@ -8,7 +8,8 @@ import type {
 	EnvelopeListPage,
 	EnvelopeListQuery,
 	PublicEnvelopeDetailField,
-	PublicEnvelopeRecipient
+	PublicEnvelopeRecipient,
+	PublicSignerChange
 } from '$lib/application/envelopes/model';
 import type {
 	Envelope,
@@ -288,7 +289,17 @@ export class PostgresEnvelopeApplicationStore
 				locale,
 				routing_order AS "routingOrder",
 				status,
-				signature_display_name AS "signatureDisplayName"
+				signature_display_name AS "signatureDisplayName",
+				signer_change_allowed AS "signerChangeAllowed",
+				(
+					SELECT json_agg(json_build_object(
+						'changedAt', change.updated_at,
+						'previousName', change.previous_name,
+						'previousEmail', change.previous_email
+					) ORDER BY change.audit_sequence)
+					FROM recipient_signer_change_command change
+					WHERE change.recipient_id = recipient.id
+				) AS "signerChanges"
 			FROM recipient
 			WHERE envelope_id = ${envelopeId}
 			ORDER BY routing_order ASC, id ASC
@@ -871,6 +882,8 @@ interface PostgresDetailRecipientRow {
 	routingOrder: number;
 	status: RecipientStatus;
 	signatureDisplayName?: string | null;
+	signerChangeAllowed?: boolean | null;
+	signerChanges?: readonly PublicSignerChange[] | null;
 }
 
 interface PostgresDetailFieldRow {
@@ -901,6 +914,16 @@ function fromPostgresRecipientRow(row: PostgresDetailRecipientRow): PublicEnvelo
 		status: row.status,
 		...(typeof row.signatureDisplayName === 'string'
 			? { signatureDisplayName: row.signatureDisplayName }
+			: {}),
+		...(row.signerChangeAllowed === true ? { allowSignerChange: true as const } : {}),
+		...(row.signerChanges && row.signerChanges.length > 0
+			? {
+					signerChanges: row.signerChanges.map((change): PublicSignerChange => ({
+						changedAt: new Date(change.changedAt).toISOString(),
+						previousName: change.previousName,
+						previousEmail: change.previousEmail
+					}))
+				}
 			: {})
 	};
 }

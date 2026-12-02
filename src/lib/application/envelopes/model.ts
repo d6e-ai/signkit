@@ -114,6 +114,17 @@ export interface PublicEnvelopeRecipient {
 	status: RecipientStatus;
 	/** Optional signer-only typed-signature suggestion; omitted when absent. Not an identity claim. */
 	signatureDisplayName?: string;
+	/** Present (and true) only when the sender allows this signer to be changed. */
+	allowSignerChange?: true;
+	/** Earlier signers of this recipient, oldest first; omitted when there are none. */
+	signerChanges?: readonly PublicSignerChange[];
+}
+
+/** One completed signer change: who held the request before, and when they passed it on. */
+export interface PublicSignerChange {
+	changedAt: string;
+	previousName: string;
+	previousEmail: string;
 }
 
 /**

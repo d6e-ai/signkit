@@ -1,4 +1,5 @@
 import postgres from 'postgres';
+import { MAX_SIGNER_CHANGES } from '$lib/domain/signer-change';
 import type { EnvelopeStatus, RecipientRole, RecipientStatus } from '$lib/domain/envelope';
 import type {
 	RecipientAccessStore,
@@ -10,6 +11,7 @@ interface RecipientAccessRow {
 	recipientId: string;
 	recipientName: string;
 	signatureDisplayName?: string | null;
+	signerChangeAvailable?: boolean | null;
 	recipientLocale: 'en' | 'ja';
 	recipientRole: RecipientRole;
 	recipientStatus: RecipientStatus;
@@ -33,6 +35,10 @@ export class PostgresRecipientAccessStore implements RecipientAccessStore {
 				recipient.id AS "recipientId",
 				recipient.name AS "recipientName",
 				recipient.signature_display_name AS "signatureDisplayName",
+				(recipient.signer_change_allowed AND (
+					SELECT COUNT(*) FROM recipient_signer_change_command change
+					WHERE change.recipient_id = recipient.id
+				) < ${MAX_SIGNER_CHANGES}) AS "signerChangeAvailable",
 				recipient.locale AS "recipientLocale",
 				recipient.role AS "recipientRole",
 				recipient.status AS "recipientStatus",
@@ -70,6 +76,7 @@ export class PostgresRecipientAccessStore implements RecipientAccessStore {
 			...(typeof row.signatureDisplayName === 'string'
 				? { signatureDisplayName: row.signatureDisplayName }
 				: {}),
+			...(row.signerChangeAvailable === true ? { signerChangeAvailable: true as const } : {}),
 			recipientLocale: row.recipientLocale,
 			recipientRole: row.recipientRole,
 			recipientStatus: row.recipientStatus,

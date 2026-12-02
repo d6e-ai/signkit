@@ -102,7 +102,7 @@ Contacts are created only by the explicit save operation. Selecting one copies e
 
 ## Recipient endpoints
 
-The `/api/v1/signing/**` family exchanges a capability for an envelope-scoped browser session, returns the pinned recipient workspace, records viewing, and accepts decline, approve, or sign decisions. Field submissions are validated against the pinned generation and the fields assigned to that recipient.
+The `/api/v1/signing/**` family exchanges a capability for an envelope-scoped browser session, returns the pinned recipient workspace, records viewing, and accepts decline, approve, sign, or [signer change](architecture/recipient-signer-change.md) decisions. Field submissions are validated against the pinned generation and the fields assigned to that recipient.
 
 The public `/s/{capability}` link redirects to `/{locale}/sign/{envelopeId}` after sealing the browser session. The envelope id remains in the URL so refreshes are deterministic; authority still comes from the encrypted session, not the URL.
 
@@ -117,6 +117,7 @@ The browserless `/api/v1/recipient/**` family uses `Authorization: Bearer skr1_â
 | `POST` | `/api/v1/recipient/sign`                       | Sign assigned fields                 |
 | `POST` | `/api/v1/recipient/approve`                    | Approve the agreement                |
 | `POST` | `/api/v1/recipient/decline`                    | Decline the agreement                |
+| `POST` | `/api/v1/recipient/signer-change`              | Hand the request to another signer   |
 
 Decision requests require an `Idempotency-Key` and the expected envelope/recipient identifiers; signing also requires the expected field generation and all assigned field values. The server rechecks the live capability, routing, role, expiry, revocation, and pinned documents. An automation agent must obtain the recipient's explicit authorization for the specific decision; possession of the capability alone is not consent. See [CLI recipient review and decisions](cli.md#recipient-review-and-decisions).
 

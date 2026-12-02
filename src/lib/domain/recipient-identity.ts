@@ -39,3 +39,11 @@ export function isValidSignatureDisplayName(name: string): boolean {
 		name.length >= 1 && name.length <= 200 && !SIGNATURE_DISPLAY_NAME_CONTROL_PATTERN.test(name)
 	);
 }
+
+/**
+ * A name entered by the earlier signer, not the sender, and mailed to someone
+ * else: the recipient name rule plus the plain-text rule.
+ */
+export function isValidNewSignerName(name: string): boolean {
+	return isValidRecipientName(name) && !SIGNATURE_DISPLAY_NAME_CONTROL_PATTERN.test(name);
+}

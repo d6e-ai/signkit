@@ -64,6 +64,9 @@ and says that the sender suggested it. The signer still has to open the signatur
 the text, and must confirm it. A field value is always what the signer submitted; nothing is signed
 on the signer's behalf.
 
+A ready signer may also carry `allowSignerChange: true`, which lets them hand the unopened request to
+someone else. See [signer change](recipient-signer-change.md).
+
 `POST /api/v1/envelopes/{envelopeId}/reopen` (`drafts:write`, required `Idempotency-Key`) returns
 `ready` to `draft` only while `sent_commit_sha IS NULL`. The strict JSON body echoes the observed
 Git generation, field generation, and latest `envelope.ready` audit event id. Publication keeps the
