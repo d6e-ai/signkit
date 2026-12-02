@@ -1035,7 +1035,7 @@ const SYSTEM_CAPABILITIES = {
 			type: ['string', 'null'],
 			format: 'uri',
 			description:
-				'The d6e console that operates this server (SIGNKIT_CONSOLE_URL), or null when it is unset or not an acceptable https URL. A server without one cannot be operated: it has no operator pages or sign-in of its own.'
+				'The d6e console that operates this server (SIGNKIT_CONSOLE_URL), or null when it is unset or not an acceptable URL (https, or http for a loopback host during local development). A server without one cannot be operated: it has no operator pages or sign-in of its own.'
 		}
 	},
 	additionalProperties: true
