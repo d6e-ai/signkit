@@ -38,6 +38,7 @@ import type {
 	SetInstanceMemberStatusStoreResult
 } from '$lib/ports/instance-store';
 import { CONSOLE_HANDOFF_PROVIDER_MESSAGE_ID } from '$lib/ports/instance-store';
+import { PostgresInstanceInvitationDeliveryStore } from './postgres-instance-invitation-delivery-store';
 import { PostgresInstanceStore } from './postgres-instance-store';
 
 const TEST_DATABASE_URL: string | undefined = process.env.POSTGRES_TEST_URL?.trim() || undefined;
@@ -2619,6 +2620,51 @@ postgresDescribe('PostgresInstanceStore integration', () => {
 					settledAt: SETTLED_AT
 				})
 			).toEqual({ outcome: 'unchanged' });
+		});
+
+		it('keeps a named console brand on the delivery row for the drain', async (): Promise<void> => {
+			await insertMember(OWNER_ID, 'owner');
+			await store().createInstanceInvitation(
+				createCommand({ deliveryConsoleBrand: '1sbc-console' })
+			);
+			await store().createInstanceInvitation(
+				createCommand({
+					invitationId: OTHER_INVITATION_ID,
+					idempotencyKey: 'create-idem-key-2',
+					requestFingerprint: OTHER_REQUEST_FINGERPRINT,
+					tokenHash: OTHER_TOKEN_HASH
+				})
+			);
+
+			const deliveries = new PostgresInstanceInvitationDeliveryStore(database());
+			const claimed = await deliveries.claimPending({
+				claimToken: 'claim-token',
+				claimedAt: CREATED_AT,
+				staleBefore: '2026-09-12T11:55:00.000Z',
+				limit: 10
+			});
+			expect(
+				Object.fromEntries(claimed.map((claim) => [claim.invitationId, claim.consoleBrand]))
+			).toEqual({ [INVITATION_ID]: '1sbc-console', [OTHER_INVITATION_ID]: null });
+			expect(
+				(
+					await deliveries.readClaimed({
+						deliveryId: INVITATION_ID,
+						claimToken: 'claim-token'
+					})
+				)?.consoleBrand
+			).toBe('1sbc-console');
+
+			for (const brand of ['', 'Console', '-console', 'console-', 'con sole', 'a'.repeat(41)]) {
+				await expect(
+					database()`
+						UPDATE instance_invitation_delivery_outbox SET console_brand = ${brand}
+						WHERE invitation_id = ${OTHER_INVITATION_ID}
+					`
+				).rejects.toMatchObject({
+					constraint_name: 'instance_invitation_delivery_console_brand_valid'
+				});
+			}
 		});
 
 		it('hands a pending or retryable failed delivery to the console', async (): Promise<void> => {

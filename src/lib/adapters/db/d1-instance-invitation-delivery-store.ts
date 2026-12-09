@@ -15,6 +15,7 @@ interface DeliveryRow {
 	delivery_id: string;
 	invitation_id: string;
 	locale: InstanceInvitationDeliveryLocale;
+	console_brand: string | null;
 	role: 'owner' | 'admin' | 'member';
 	invitation_status: 'pending' | 'accepted' | 'revoked';
 	expires_at: string;
@@ -28,7 +29,7 @@ interface DeliveryRow {
 }
 
 const COLUMNS: string = `delivery.id AS delivery_id, delivery.invitation_id AS invitation_id,
-	delivery.locale, invitation.role, invitation.status AS invitation_status,
+	delivery.locale, delivery.console_brand, invitation.role, invitation.status AS invitation_status,
 	invitation.expires_at, invitation.invited_by_user_id AS inviter_user_id,
 	invitation.token_hash, invitation.email_binding, delivery.sealed_payload, delivery.sealed_payload_sha256,
 	delivery.sealing_key_id, delivery.attempts`;
@@ -181,6 +182,7 @@ function toClaim(row: DeliveryRow): ClaimedInstanceInvitationDelivery {
 		deliveryId: row.delivery_id,
 		invitationId: row.invitation_id,
 		locale: row.locale,
+		consoleBrand: row.console_brand ?? null,
 		role: row.role,
 		invitationStatus: row.invitation_status,
 		expiresAt: row.expires_at,

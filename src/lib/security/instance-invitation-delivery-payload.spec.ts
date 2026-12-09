@@ -71,6 +71,26 @@ describe('AesGcmInstanceInvitationDeliveryPayloadSealer', () => {
 		expect(rotatedFingerprints.previous).toBe(oldFingerprint.active);
 	});
 
+	it('keeps brandless request fingerprints unchanged and binds a named console brand', async () => {
+		const sealer = new AesGcmInstanceInvitationDeliveryPayloadSealer(key(1));
+		const request = {
+			email: 'invitee@example.com',
+			role: 'member' as const,
+			locale: 'ja' as const
+		};
+		// Pinned from the fingerprint before brands existed: stored receipts
+		// for brandless requests must keep matching their replays.
+		expect((await sealer.fingerprintRequest(request)).active).toBe(
+			'79c45fec0828fbbbb5fb2996d5e74188ab118d23c05aaa1bc5774cdd95e35ba1'
+		);
+		const branded = (await sealer.fingerprintRequest({ ...request, brand: 'console' })).active;
+		expect(branded).toMatch(/^[0-9a-f]{64}$/);
+		expect(branded).not.toBe('79c45fec0828fbbbb5fb2996d5e74188ab118d23c05aaa1bc5774cdd95e35ba1');
+		expect(
+			(await sealer.fingerprintRequest({ ...request, brand: '1sbc-console' })).active
+		).not.toBe(branded);
+	});
+
 	it('keys recipient lookups by email alone, purpose-separated, with rotation', async () => {
 		const oldSealer = new AesGcmInstanceInvitationDeliveryPayloadSealer(key(1));
 		const lookups = await oldSealer.recipientLookups('invitee@example.com');

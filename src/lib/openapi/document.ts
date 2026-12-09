@@ -4,6 +4,8 @@ import { MAX_SIGNATURE_ASSET_BYTES } from '$lib/application/documents/signature-
 import { MAINTENANCE_BACKLOG_QUEUES } from '$lib/observability/maintenance-backlog';
 import { DASHBOARD_VIEWS } from '$lib/application/dashboard/model';
 import { DEFAULT_DASHBOARD_LIMIT, MAX_DASHBOARD_LIMIT } from '$lib/ports/dashboard-store';
+import { CONSOLE_BRAND_MAX_LENGTH, CONSOLE_BRAND_PATTERN } from '$lib/domain/console-brand';
+import { INSTANCE_INVITATION_EMAIL_MAX_LENGTH } from '$lib/security/instance-invitation';
 
 const UUIDV7: Record<string, unknown> = {
 	type: 'string',
@@ -3066,7 +3068,38 @@ export function openApiDocument(): Record<string, unknown> {
 								'Exact retries are supported until the fixed seven-day invitation expiry; reuse after expiry conflicts.'
 						}
 					],
-					requestBody: JSON_BODY,
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: {
+									type: 'object',
+									required: ['email', 'role'],
+									additionalProperties: false,
+									properties: {
+										email: {
+											type: 'string',
+											minLength: 1,
+											maxLength: INSTANCE_INVITATION_EMAIL_MAX_LENGTH
+										},
+										role: { type: 'string', enum: ['owner', 'admin', 'member'] },
+										locale: {
+											type: 'string',
+											enum: ['en', 'ja'],
+											description: 'Language of the invitation email D6E Auth sends.'
+										},
+										brand: {
+											type: 'string',
+											maxLength: CONSOLE_BRAND_MAX_LENGTH,
+											pattern: CONSOLE_BRAND_PATTERN.source,
+											description:
+												'd6e console the invitation was made in (its path segment, for example `console`). Forwarded to D6E Auth with the invitation note, which picks the email brand and treats unknown values as its standard console. Part of the idempotent request: a retry must name the same brand.'
+										}
+									}
+								}
+							}
+						}
+					},
 					responses: jsonResponse('201', 'Created invitation with scheduled email delivery', {
 						type: 'object'
 					})

@@ -84,6 +84,31 @@ describe('consoleInvitationNotes', () => {
 		expect(JSON.parse(init.body as string)).toMatchObject({ locale: 'en-US' });
 	});
 
+	it('adds the console brand to the note only when it is named', async () => {
+		configure();
+		const fetchMock = vi.fn(async () => new Response('{"noted":true}', { status: 200 }));
+		vi.stubGlobal('fetch', fetchMock);
+		await consoleInvitationNotes.note(NOTE, {});
+		await consoleInvitationNotes.note({ ...NOTE, brand: '1sbc-console' }, {});
+		const [, plain] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+		const [, branded] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+		expect(plain.body).toBe(
+			JSON.stringify({
+				recipientEmail: NOTE.recipientEmail,
+				expiresAt: NOTE.expiresAt,
+				inviterSubject: NOTE.inviterSubject,
+				locale: 'ja-JP'
+			})
+		);
+		expect(JSON.parse(branded.body as string)).toEqual({
+			recipientEmail: NOTE.recipientEmail,
+			expiresAt: NOTE.expiresAt,
+			inviterSubject: NOTE.inviterSubject,
+			locale: 'ja-JP',
+			brand: '1sbc-console'
+		});
+	});
+
 	it('treats a note refused for an already withdrawn invitation as withdrawn, not failed', async () => {
 		configure();
 		const warn = vi.spyOn(console, 'warn').mockImplementation((): void => undefined);

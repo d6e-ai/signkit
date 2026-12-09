@@ -19,6 +19,7 @@ import {
 	type InstanceMemberMetadata,
 	type InstanceMemberRole
 } from '$lib/ports/instance-store';
+import { CONSOLE_BRAND_MAX_LENGTH, CONSOLE_BRAND_PATTERN } from '$lib/domain/console-brand';
 import {
 	INSTANCE_INVITATION_EMAIL_MAX_LENGTH,
 	normalizeInstanceInvitationEmail
@@ -66,16 +67,25 @@ const idempotencyKeySchema: ZodType<string> = z
  * `expiresAt` is intentionally not part of this schema: the public API never
  * accepts a caller-supplied expiry, so every created invitation gets the
  * service's fixed default lifetime.
+ *
+ * `brand` is the d6e console the invitation was made in. Only its shape is
+ * checked here; D6E Auth decides what a brand means (see `console-brand.ts`).
  */
 const createInstanceInvitationSchema: ZodType<{
 	email: string;
 	role: InstanceMemberRole;
 	locale?: 'en' | 'ja';
+	brand?: string;
 }> = z
 	.object({
 		email: z.string().min(1).max(INSTANCE_INVITATION_EMAIL_MAX_LENGTH),
 		role: z.enum(['owner', 'admin', 'member']),
-		locale: z.enum(['en', 'ja']).optional()
+		locale: z.enum(['en', 'ja']).optional(),
+		brand: z
+			.string()
+			.max(CONSOLE_BRAND_MAX_LENGTH)
+			.regex(CONSOLE_BRAND_PATTERN, 'brand must be lowercase letters, digits, and inner hyphens')
+			.optional()
 	})
 	.strict();
 
@@ -440,11 +450,13 @@ export function createInstanceInvitationHttpHandlers(
 			// The outbox row waits for the note below, so the drain retries only
 			// a note this request could not deliver.
 			const locale: 'en' | 'ja' = parsed.data.locale ?? 'ja';
+			const brand: string | undefined = parsed.data.brand;
 			const result: CreateInstanceInvitationResult = await application.create(actorOf(authorized), {
 				idempotencyKey: idempotencyKey.data,
 				email: parsed.data.email,
 				role: parsed.data.role,
 				locale: parsed.data.locale,
+				...(brand === undefined ? {} : { brand }),
 				deliveryHoldMs: CONSOLE_NOTE_DELIVERY_HOLD_MS
 			});
 			if (
@@ -455,7 +467,8 @@ export function createInstanceInvitationHttpHandlers(
 				// Awaited, never deferred to waitUntil: only this response reveals
 				// the invitation id to the inviter's client, so a revoke (and its
 				// note withdrawal) issued from it cannot overtake this note and
-				// have a late PUT write a revoked invitation back.
+				// have a late PUT write a revoked invitation back. The brand is part
+				// of the request fingerprint, so a replay names the same one.
 				const invitation = result.invitation;
 				const noted: ConsoleInvitationNoteOutcome = await consoleNotes
 					.note(
@@ -464,7 +477,8 @@ export function createInstanceInvitationHttpHandlers(
 							recipientEmail: normalizeInstanceInvitationEmail(parsed.data.email),
 							expiresAt: invitation.expiresAt,
 							inviterSubject: authorized.id,
-							locale
+							locale,
+							...(brand === undefined ? {} : { brand })
 						},
 						{ platform }
 					)
