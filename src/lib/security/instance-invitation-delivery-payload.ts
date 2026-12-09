@@ -33,6 +33,8 @@ export interface InstanceInvitationRequestFingerprintInput {
 	email: string;
 	role: 'owner' | 'admin' | 'member';
 	locale: InstanceInvitationDeliveryLocale;
+	/** The console brand, when the request named one (`console-brand.ts`). */
+	brand?: string;
 }
 
 export interface InstanceInvitationRequestFingerprints {
@@ -102,11 +104,22 @@ export class AesGcmInstanceInvitationDeliveryPayloadSealer implements InstanceIn
 				: deriveHmacKey(previousKeyBytes, RECIPIENT_LOOKUP_INFO);
 	}
 
+	/**
+	 * A request without a brand hashes exactly the bytes it hashed before
+	 * brands existed, so stored fingerprints keep matching their replays. A
+	 * brand is appended last, so the same request with another brand (or none)
+	 * is an idempotency conflict, as a different locale is.
+	 */
 	async fingerprintRequest(
 		input: InstanceInvitationRequestFingerprintInput
 	): Promise<InstanceInvitationRequestFingerprints> {
 		const bytes: Uint8Array<ArrayBuffer> = new TextEncoder().encode(
-			JSON.stringify({ email: input.email, locale: input.locale, role: input.role })
+			JSON.stringify({
+				email: input.email,
+				locale: input.locale,
+				role: input.role,
+				...(input.brand === undefined ? {} : { brand: input.brand })
+			})
 		);
 		const active: string = await hmacHex(await this.#activeFingerprintKey, bytes);
 		const previousKey: CryptoKey | null = await this.#previousFingerprintKey;

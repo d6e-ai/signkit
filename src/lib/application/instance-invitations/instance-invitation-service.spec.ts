@@ -461,6 +461,52 @@ describe('InstanceInvitationApplication', () => {
 			);
 		});
 
+		it('stores a named console brand with the delivery and binds it to the request', async () => {
+			const brandedStore = new FakeInstanceStore();
+			await createTestApp(brandedStore).create(ACTOR, {
+				idempotencyKey: 'idemp-brand-1',
+				email: 'alice@example.com',
+				role: 'member',
+				brand: '1sbc-console'
+			});
+			const plainStore = new FakeInstanceStore();
+			await createTestApp(plainStore).create(ACTOR, {
+				idempotencyKey: 'idemp-brand-1',
+				email: 'alice@example.com',
+				role: 'member'
+			});
+			expect(brandedStore.createCommands[0].deliveryConsoleBrand).toBe('1sbc-console');
+			expect(plainStore.createCommands[0]).not.toHaveProperty('deliveryConsoleBrand');
+			expect(brandedStore.createCommands[0].requestFingerprint).toBe(
+				await sha256Hex(
+					canonicalJson({
+						brand: '1sbc-console',
+						email: 'alice@example.com',
+						locale: 'ja',
+						role: 'member'
+					})
+				)
+			);
+			expect(plainStore.createCommands[0].requestFingerprint).toBe(
+				await sha256Hex(canonicalJson({ email: 'alice@example.com', locale: 'ja', role: 'member' }))
+			);
+		});
+
+		it('rejects a malformed console brand before the store', async () => {
+			for (const brand of ['', 'Console', '-console', 'console-', 'a'.repeat(41), 'con sole']) {
+				const store = new FakeInstanceStore();
+				await expect(
+					createTestApp(store).create(ACTOR, {
+						idempotencyKey: 'idemp-brand-bad',
+						email: 'alice@example.com',
+						role: 'member',
+						brand
+					})
+				).rejects.toBeInstanceOf(InvalidInstanceInvitationRequestError);
+				expect(store.createCommands).toHaveLength(0);
+			}
+		});
+
 		it('rejects an invalid delivery hold', async () => {
 			for (const deliveryHoldMs of [-1, 1.5, 10 * 60 * 1000 + 1, Number.NaN]) {
 				await expect(

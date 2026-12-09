@@ -545,17 +545,18 @@ export class D1InstanceStore implements InstanceStore {
 		const deliveryStmt: D1PreparedStatement = this.#database
 			.prepare(
 				`INSERT INTO instance_invitation_delivery_outbox (
-					id, invitation_id, locale, status, sealed_payload, sealing_key_id,
+					id, invitation_id, locale, console_brand, status, sealed_payload, sealing_key_id,
 					sealed_payload_sha256, available_at, attempts, retryable,
 					claim_token, locked_at, delivered_at, provider_message_id, last_error,
 					created_at, updated_at
-				) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, 0, 1,
+				) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0, 1,
 					NULL, NULL, NULL, NULL, NULL, ?, ?)`
 			)
 			.bind(
 				command.deliveryId,
 				command.invitationId,
 				command.deliveryLocale,
+				command.deliveryConsoleBrand ?? null,
 				command.sealedDeliveryPayload,
 				command.deliverySealingKeyId,
 				command.sealedDeliveryPayloadSha256,
