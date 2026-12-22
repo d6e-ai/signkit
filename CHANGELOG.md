@@ -6,9 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+SignKit 1.1.0 (app and Rust CLI). create-signkit is unchanged: create-signkit 1.0.0 installs and upgrades to this release.
+
 ### Added
 
-- Creating an instance invitation accepts an optional `brand`: the path segment of the d6e console it was made in, such as `console` (lowercase letters, digits, and inner hyphens, at most 40 characters). The server forwards it with the invitation note so D6E Auth can brand the invitation email; D6E Auth treats unknown values as its standard console. It is kept with the delivery so retried notes carry it, and is part of the idempotent request. Requests and notes without it are unchanged. Apply D1 migration 0064 (PostgreSQL 0060) before this version. See [authorization and instance administration](docs/architecture/authorization-and-instance-administration.md).
+- Creating an instance invitation accepts an optional `brand`: the path segment of the d6e console it was made in, such as `console` (lowercase letters, digits, and inner hyphens, at most 40 characters). The server forwards it with the invitation note so D6E Auth can brand the invitation email; D6E Auth treats unknown values as its standard console. It is kept with the delivery so retried notes carry it, and is part of the idempotent request. Requests and notes without it are unchanged. Apply D1 migration 0064 (PostgreSQL 0060) before this version. See [authorization and instance administration](docs/architecture/authorization-and-instance-administration.md) ([#330](https://github.com/d6e-ai/signkit/pull/330)).
+
+### Security
+
+- No change to authentication or authorization: the invitation `brand` is checked only for its shape and is not trusted for access. The residual risks listed for 1.0.0 still apply.
 
 ## [1.0.0] - 2026-12-02
 
