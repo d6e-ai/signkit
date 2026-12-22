@@ -16,6 +16,7 @@ interface DeliveryRow {
 	deliveryId: string;
 	invitationId: string;
 	locale: InstanceInvitationDeliveryLocale;
+	consoleBrand: string | null;
 	role: 'owner' | 'admin' | 'member';
 	invitationStatus: 'pending' | 'accepted' | 'revoked';
 	expiresAt: Date | string;
@@ -85,7 +86,8 @@ export class PostgresInstanceInvitationDeliveryStore implements InstanceInvitati
 				  FROM candidates WHERE candidates.id = delivery.id RETURNING delivery.*
 				)
 				SELECT claimed.id AS "deliveryId", claimed.invitation_id AS "invitationId",
-				  claimed.locale, invitation.role, invitation.status AS "invitationStatus",
+				  claimed.locale, claimed.console_brand AS "consoleBrand", invitation.role,
+				  invitation.status AS "invitationStatus",
 				  invitation.expires_at AS "expiresAt",
 				  invitation.invited_by_user_id AS "inviterUserId", invitation.token_hash AS "tokenHash",
 				  invitation.email_binding AS "emailBinding", claimed.sealed_payload AS "sealedPayload",
@@ -103,7 +105,8 @@ export class PostgresInstanceInvitationDeliveryStore implements InstanceInvitati
 	): Promise<ClaimedInstanceInvitationDelivery | null> {
 		const rows = await this.#sql<DeliveryRow[]>`
 			SELECT delivery.id AS "deliveryId", delivery.invitation_id AS "invitationId",
-			  delivery.locale, invitation.role, invitation.status AS "invitationStatus",
+			  delivery.locale, delivery.console_brand AS "consoleBrand", invitation.role,
+			  invitation.status AS "invitationStatus",
 			  invitation.expires_at AS "expiresAt",
 			  invitation.invited_by_user_id AS "inviterUserId", invitation.token_hash AS "tokenHash",
 			  invitation.email_binding AS "emailBinding", delivery.sealed_payload AS "sealedPayload",
@@ -156,5 +159,5 @@ function toClaim(row: DeliveryRow): ClaimedInstanceInvitationDelivery {
 	const expiresAt: string =
 		row.expiresAt instanceof Date ? row.expiresAt.toISOString() : row.expiresAt;
 	const attempts: number = typeof row.attempts === 'number' ? row.attempts : Number(row.attempts);
-	return { ...row, expiresAt, attempts };
+	return { ...row, consoleBrand: row.consoleBrand ?? null, expiresAt, attempts };
 }

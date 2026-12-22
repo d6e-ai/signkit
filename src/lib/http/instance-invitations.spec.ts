@@ -353,6 +353,53 @@ describe('instance invitation HTTP handlers', () => {
 			expect(app.create).not.toHaveBeenCalled();
 		});
 
+		it('passes a console brand to the application', async () => {
+			const app: InstanceInvitationApplicationPort = application();
+			const response: Response = await invoke(
+				createInstanceInvitationHttpHandlers((): InstanceInvitationApplicationPort => app).create,
+				event({
+					pathname: CREATE_PATH,
+					method: 'POST',
+					body: validCreateBody({ brand: '1sbc-console' }),
+					headers: { 'idempotency-key': 'create-1' }
+				})
+			);
+			expect(response.status).toBe(201);
+			expect(app.create).toHaveBeenCalledWith(
+				{ id: 'user-1' },
+				expect.objectContaining({ brand: '1sbc-console' })
+			);
+		});
+
+		it.each([
+			'',
+			'Console',
+			'-console',
+			'console-',
+			'con sole',
+			'console/other',
+			'コンソール',
+			'a'.repeat(41),
+			1,
+			null
+		])('rejects the malformed brand %j before creating anything', async (brand) => {
+			const app: InstanceInvitationApplicationPort = application();
+			const response: Response = await invoke(
+				createInstanceInvitationHttpHandlers((): InstanceInvitationApplicationPort => app).create,
+				event({
+					pathname: CREATE_PATH,
+					method: 'POST',
+					body: validCreateBody({ brand }),
+					headers: { 'idempotency-key': 'create-1' }
+				})
+			);
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				type: 'urn:signkit:problem:validation-failed'
+			});
+			expect(app.create).not.toHaveBeenCalled();
+		});
+
 		it('translates an invalid normalized request into a validation problem', async () => {
 			const app: InstanceInvitationApplicationPort = application();
 			(app.create as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
@@ -788,6 +835,38 @@ describe('instance invitation HTTP handlers', () => {
 			expect(port.note).toHaveBeenCalledWith(
 				expect.objectContaining({ locale: 'en' }),
 				expect.objectContaining({})
+			);
+		});
+
+		it('forwards the console brand in the note when the request names one', async () => {
+			const app = application();
+			const port = notes();
+			await invoke(
+				createInstanceInvitationHttpHandlers(() => app, null, port).create,
+				event({
+					pathname: CREATE_PATH,
+					method: 'POST',
+					body: validCreateBody({ brand: '1sbc-console' }),
+					headers: { 'idempotency-key': 'create-brand' }
+				})
+			);
+			expect(port.note).toHaveBeenCalledWith(
+				expect.objectContaining({ brand: '1sbc-console' }),
+				expect.objectContaining({})
+			);
+		});
+
+		it('leaves brand out of the note when the request names none', async () => {
+			const app = application();
+			const port = notes();
+			await invoke(
+				createInstanceInvitationHttpHandlers(() => app, null, port).create,
+				createEvent()
+			);
+			expect(port.note).toHaveBeenCalledOnce();
+			expect(port.note.mock.calls[0]?.[0]).not.toHaveProperty('brand');
+			expect((app.create as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]).not.toHaveProperty(
+				'brand'
 			);
 		});
 

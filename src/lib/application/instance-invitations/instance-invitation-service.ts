@@ -25,6 +25,7 @@ import {
 	type SettleInstanceInvitationDeliveryStoreResult
 } from '$lib/ports/instance-store';
 import { newUuidV7, type UuidV7Generator } from '$lib/ids/uuid-v7';
+import { isConsoleBrand } from '$lib/domain/console-brand';
 import {
 	computeInstanceInvitationEmailBinding,
 	issueInstanceInvitationToken,
@@ -59,6 +60,12 @@ export interface CreateInstanceInvitationInput {
 	email: string;
 	role: InstanceMemberRole | string;
 	locale?: InstanceInvitationDeliveryLocale;
+	/**
+	 * The d6e console the invitation was made in (`console-brand.ts`), stored
+	 * with the outbox row so every note for the invitation names it. Part of
+	 * the request fingerprint only when present.
+	 */
+	brand?: string;
 	/**
 	 * Omit for the fixed 7-day default. Null is rejected: instance invitations
 	 * must expire and cannot exceed the fixed 7-day lifetime.
@@ -311,6 +318,7 @@ export class InstanceInvitationApplication implements InstanceInvitationApplicat
 		const normalizedEmail: string = normalizeEmail(input.email);
 		const normalizedRole: InstanceMemberRole = normalizeRole(input.role);
 		const locale: InstanceInvitationDeliveryLocale = input.locale ?? 'ja';
+		const brand: string | undefined = assertConsoleBrand(input.brand);
 
 		const now: Date = this.now();
 		const createdAt: string = now.toISOString();
@@ -326,7 +334,8 @@ export class InstanceInvitationApplication implements InstanceInvitationApplicat
 			await this.payloadSealer.fingerprintRequest({
 				email: normalizedEmail,
 				role: normalizedRole,
-				locale
+				locale,
+				...(brand === undefined ? {} : { brand })
 			});
 		// Keyed, so the stored lookup does not let the database alone test
 		// candidate addresses; it lets the verified recipient accept without
@@ -369,6 +378,7 @@ export class InstanceInvitationApplication implements InstanceInvitationApplicat
 				emailBinding,
 				deliveryId,
 				deliveryLocale: locale,
+				...(brand === undefined ? {} : { deliveryConsoleBrand: brand }),
 				sealedDeliveryPayload: sealed.sealedPayload,
 				deliverySealingKeyId: sealed.sealingKeyId,
 				sealedDeliveryPayloadSha256: sealed.sealedPayloadSha256,
@@ -577,6 +587,14 @@ export { InstanceInvitationApplication as InstanceInvitationService };
 
 /** A hold is a whole number of milliseconds up to ten minutes. */
 const MAX_DELIVERY_HOLD_MS: number = 10 * 60 * 1000;
+
+function assertConsoleBrand(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (!isConsoleBrand(value)) {
+		throw new InvalidInstanceInvitationRequestError('Invalid console brand');
+	}
+	return value;
+}
 
 function assertDeliveryHoldMs(value: number | undefined): number {
 	if (value === undefined) return 0;

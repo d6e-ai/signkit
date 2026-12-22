@@ -71,7 +71,12 @@ The invitation is delivered to D6E Auth, not by email from this server. The crea
 D6E Auth a note — the normalized invited email, the expiry, the inviter's subject, and the language
 (`locale`: `ja-JP` or `en-US`) — authenticated with this server's OAuth client credentials. D6E Auth
 lists the server for the invitee in the console and emails them a link to join there; this server
-sends no invitation mail. The create response waits for the note, so a revoke issued from it cannot
+sends no invitation mail. The create request may also name the console it was made in (`brand`, the
+console's path segment such as `console`: lowercase letters, digits, and inner hyphens, at most 40
+characters). The server keeps no list of brands: it stores the value on the outbox row and adds it to
+the note only when given, so retried notes carry it too and notes without it are unchanged. D6E Auth
+picks the email brand from it and treats unknown values as its standard console. The brand is part
+of the idempotent request, so a retry must name the same brand. The create response waits for the note, so a revoke issued from it cannot
 be overtaken by a late note, and the outbox row is stored with `available_at` 60 seconds ahead while
 it does. When D6E Auth stores the note (or already holds a withdrawal for the id, `409
 invitation_revoked`), the row is closed as handed off: status `delivered`, provider id

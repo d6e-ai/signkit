@@ -7,6 +7,8 @@ export interface ClaimedInstanceInvitationDelivery {
 	deliveryId: string;
 	invitationId: string;
 	locale: InstanceInvitationDeliveryLocale;
+	/** The console brand stored with the row, named in the note; null: none. */
+	consoleBrand: string | null;
 	role: 'owner' | 'admin' | 'member';
 	invitationStatus: 'pending' | 'accepted' | 'revoked';
 	expiresAt: string;

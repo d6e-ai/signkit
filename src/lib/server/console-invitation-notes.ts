@@ -5,7 +5,8 @@ import { serverClientCredentials, type ServerClientCredentials } from './d6e-aut
  * Invitation notes for the d6e console that lists this server.
  *
  * Every invitation is delivered to D6E Auth as a note (the normalized email,
- * the expiry, the inviter's subject, and the mail language), so the console
+ * the expiry, the inviter's subject, the mail language, and, when the inviter
+ * named one, the console brand it was made in), so the console
  * lists this server for the invitee and D6E Auth emails them a link to join
  * there; revoking withdraws the note. Acceptance does not: the console's own
  * acceptance call consumes it. This server sends no invitation mail itself.
@@ -37,6 +38,12 @@ export interface ConsoleInvitationNote {
 	inviterSubject: string;
 	/** The invitation's language; D6E Auth writes its email in it. */
 	locale: 'en' | 'ja';
+	/**
+	 * The d6e console the invitation was made in (`console-brand.ts`); D6E
+	 * Auth's email links that console. Sent only when present, so a note
+	 * without one is unchanged.
+	 */
+	brand?: string;
 }
 
 export interface ConsoleInvitationNoteContext {
@@ -122,7 +129,8 @@ export const consoleInvitationNotes: ConsoleInvitationNotesPort = {
 				recipientEmail: note.recipientEmail,
 				expiresAt: note.expiresAt,
 				inviterSubject: note.inviterSubject,
-				locale: NOTE_LOCALES[note.locale]
+				locale: NOTE_LOCALES[note.locale],
+				...(note.brand === undefined ? {} : { brand: note.brand })
 			}),
 			context,
 			'console_invitation_note_failed'

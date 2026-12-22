@@ -39,6 +39,8 @@ export interface InstanceInvitationNote {
 	expiresAt: string;
 	inviterSubject: string;
 	locale: 'en' | 'ja';
+	/** The console brand stored with the invitation; omitted when it has none. */
+	brand?: string;
 }
 
 export type InstanceInvitationNoteOutcome = 'sent' | 'withdrawn' | 'disabled' | 'failed';
@@ -193,7 +195,8 @@ export class InstanceInvitationDeliveryService {
 				recipientEmail: payload.email,
 				expiresAt: claim.expiresAt,
 				inviterSubject: claim.inviterUserId,
-				locale: claim.locale
+				locale: claim.locale,
+				...(claim.consoleBrand === null ? {} : { brand: claim.consoleBrand })
 			});
 		} catch {
 			outcome = 'failed';

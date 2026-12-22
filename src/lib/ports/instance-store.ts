@@ -111,6 +111,11 @@ export interface CreateInstanceInvitationCommand {
 	emailBinding: string;
 	deliveryId: string;
 	deliveryLocale: InstanceInvitationDeliveryLocale;
+	/**
+	 * The d6e console brand the invitation was made in (`console-brand.ts`),
+	 * stored on the outbox row so a retried note names it too. Omitted: none.
+	 */
+	deliveryConsoleBrand?: string;
 	sealedDeliveryPayload: string;
 	deliverySealingKeyId: string;
 	sealedDeliveryPayloadSha256: string;

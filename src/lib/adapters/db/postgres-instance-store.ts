@@ -436,12 +436,13 @@ export class PostgresInstanceStore implements InstanceStore {
 					// 6. Insert the encrypted delivery row in the same transaction.
 					const insertedDelivery = await transaction<{ id: string }[]>`
 						INSERT INTO instance_invitation_delivery_outbox (
-							id, invitation_id, locale, status, sealed_payload, sealing_key_id,
+							id, invitation_id, locale, console_brand, status, sealed_payload, sealing_key_id,
 							sealed_payload_sha256, available_at, attempts, retryable,
 							claim_token, locked_at, delivered_at, provider_message_id, last_error,
 							created_at, updated_at
 						) VALUES (
 							${command.deliveryId}, ${command.invitationId}, ${command.deliveryLocale},
+							${command.deliveryConsoleBrand ?? null},
 							'pending', ${command.sealedDeliveryPayload}, ${command.deliverySealingKeyId},
 							${command.sealedDeliveryPayloadSha256},
 							${command.deliveryAvailableAt ?? command.createdAt}::timestamptz,

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Creating an instance invitation accepts an optional `brand`: the path segment of the d6e console it was made in, such as `console` (lowercase letters, digits, and inner hyphens, at most 40 characters). The server forwards it with the invitation note so D6E Auth can brand the invitation email; D6E Auth treats unknown values as its standard console. It is kept with the delivery so retried notes carry it, and is part of the idempotent request. Requests and notes without it are unchanged. Apply D1 migration 0064 (PostgreSQL 0060) before this version. See [authorization and instance administration](docs/architecture/authorization-and-instance-administration.md).
+
 ## [1.0.0] - 2026-12-02
 
 Breaking: the move to console-only operation ships as a major release, SignKit 1.0.0 (app and Rust CLI) together with create-signkit 1.0.0 ([#307](https://github.com/d6e-ai/signkit/pull/307)). Update create-signkit to 1.0 before upgrading a server; earlier create-signkit versions refuse this release without changing anything.

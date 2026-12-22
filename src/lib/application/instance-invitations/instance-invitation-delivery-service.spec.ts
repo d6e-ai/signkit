@@ -38,6 +38,7 @@ async function eligibleClaim(
 		deliveryId: DELIVERY_ID,
 		invitationId: INVITATION_ID,
 		locale: 'en',
+		consoleBrand: null,
 		role: 'member',
 		invitationStatus: 'pending',
 		expiresAt: '2026-09-19T12:00:00.000Z',
@@ -103,6 +104,24 @@ describe('InstanceInvitationDeliveryService', () => {
 				providerMessageId: CONSOLE_HANDOFF_PROVIDER_MESSAGE_ID
 			})
 		);
+	});
+
+	it('forwards the stored console brand with a retried note', async () => {
+		const sealer = new AesGcmInstanceInvitationDeliveryPayloadSealer(key());
+		const store = storeFor(await eligibleClaim(sealer, { consoleBrand: '1sbc-console' }));
+		const notify = vi.fn(async (): Promise<InstanceInvitationNoteOutcome> => 'sent');
+
+		const result = await service(store, sealer, notify).deliverPending();
+
+		expect(result.delivered).toBe(1);
+		expect(notify).toHaveBeenCalledExactlyOnceWith({
+			invitationId: INVITATION_ID,
+			recipientEmail: EMAIL,
+			expiresAt: '2026-09-19T12:00:00.000Z',
+			inviterSubject: INVITER,
+			locale: 'en',
+			brand: '1sbc-console'
+		});
 	});
 
 	it('closes the row when D6E Auth already holds a withdrawal for the invitation', async () => {

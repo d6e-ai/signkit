@@ -158,6 +158,7 @@ describe('D1InstanceStore unit tests', () => {
 				createCommand.deliveryId,
 				INVITATION_ID,
 				'ja',
+				null,
 				'skiod1_test',
 				'test-key',
 				'd'.repeat(64),
@@ -177,6 +178,23 @@ describe('D1InstanceStore unit tests', () => {
 			// The expired recipient-lookup cleanup rides last in the same batch.
 			expect(mutationBatch[3].sql).toContain('DELETE FROM instance_invitation_recipient');
 			expect(mutationBatch[3].bindings).toEqual([CREATED_AT]);
+		});
+
+		it('stores a named console brand on the delivery row', async () => {
+			const fake = fakeD1({
+				batchResults: [[{ role: 'owner', status: 'active' }], [], [{ count: 0 }]]
+			});
+			const store = new D1InstanceStore(fake.database);
+
+			await store.createInstanceInvitation({ ...createCommand, deliveryConsoleBrand: 'console' });
+			const delivery = fake.batches[1][1];
+			expect(delivery.sql).toContain('console_brand');
+			expect(delivery.bindings.slice(0, 4)).toEqual([
+				createCommand.deliveryId,
+				INVITATION_ID,
+				'ja',
+				'console'
+			]);
 		});
 
 		it('refuses create immediately at gate when actor is suspended', async () => {

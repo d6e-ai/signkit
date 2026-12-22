@@ -23,6 +23,7 @@ import type {
 	RevokeInstanceInvitationCommand,
 	RevokeInstanceInvitationStoreResult
 } from '$lib/ports/instance-store';
+import { D1InstanceInvitationDeliveryStore } from './d1-instance-invitation-delivery-store';
 import { D1InstanceStore } from './d1-instance-store';
 import { applyD1Migrations, sqliteD1Database } from './sqlite-d1-test-support';
 
@@ -608,6 +609,49 @@ describe('D1InstanceStore', () => {
 					role: 'member',
 					result_status: 'pending'
 				});
+			} finally {
+				sqlite.close();
+			}
+		});
+
+		it('keeps a named console brand on the delivery row for the drain', async () => {
+			const { store, sqlite } = createFixture();
+			try {
+				await store.bootstrapInstance(bootstrapCommand());
+				await store.createInstanceInvitation(
+					createInvitationCommand({ deliveryConsoleBrand: '1sbc-console' })
+				);
+				await store.createInstanceInvitation(
+					createInvitationCommand({
+						invitationId: OTHER_INVITATION_ID,
+						idempotencyKey: 'invite-create-key-2',
+						requestFingerprint: OTHER_REQUEST_FINGERPRINT,
+						tokenHash: OTHER_TOKEN_HASH,
+						emailBinding: OTHER_EMAIL_BINDING
+					})
+				);
+
+				const claimed = await new D1InstanceInvitationDeliveryStore(
+					sqliteD1Database(sqlite)
+				).claimPending({
+					claimToken: 'claim-token',
+					claimedAt: CREATED_AT,
+					staleBefore: '2026-09-12T11:55:00.000Z',
+					limit: 10
+				});
+				expect(
+					Object.fromEntries(claimed.map((claim) => [claim.invitationId, claim.consoleBrand]))
+				).toEqual({ [INVITATION_ID]: '1sbc-console', [OTHER_INVITATION_ID]: null });
+
+				for (const brand of ['', 'Console', '-console', 'console-', 'con sole', 'a'.repeat(41)]) {
+					expect(() =>
+						sqlite
+							.prepare(
+								'UPDATE instance_invitation_delivery_outbox SET console_brand = ? WHERE invitation_id = ?'
+							)
+							.run(brand, OTHER_INVITATION_ID)
+					).toThrow(/CHECK constraint failed/);
+				}
 			} finally {
 				sqlite.close();
 			}
