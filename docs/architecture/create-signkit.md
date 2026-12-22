@@ -100,7 +100,7 @@ The **initial managed deploy** is a pristine `deploy`: no local Cloudflare state
 
 An existing deployment may change providers through explicit `upgrade` flags. When authenticated SMTP is selected after the pristine deploy, `SIGNKIT_SMTP_PASSWORD` must already exist in Worker secret storage: the retained recovery file is immutable and is never rewritten with a later operator credential. Missing provider-required secrets fail preflight before D1 backup, migration, or Worker upload.
 
-Release tarballs accept only regular files and directories. Extraction fails closed if uncompressed regular-file bytes or member count exceed the cap, and rejects link, device, FIFO, and tar extension/PAX members. Bundle paths stay short relative POSIX names so PAX long-link headers are not required.
+Release tarballs are gzip and accept only regular files and directories. Extraction checks every member before it writes any file. It fails closed if uncompressed regular-file bytes, member count, or the whole decompressed stream exceed the cap, and rejects link, device, FIFO, and other member types, and any member described by a tar extension header (PAX, or a GNU long name). Bundle paths stay short relative POSIX names so these headers are not required.
 
 This CLI does **not** add a bootstrap secret. It requires a deployer-selected `--bootstrap-owner-email` and writes it as the non-secret `SIGNKIT_BOOTSTRAP_OWNER_EMAIL` Worker variable, so only that verified d6e-auth email can make the first-owner claim. Operators must still call `POST /api/v1/instance/bootstrap` before advertising the URL. See [authorization-and-instance-administration.md](authorization-and-instance-administration.md#instance-bootstrap).
 

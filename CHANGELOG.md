@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- create-signkit extracts release bundles with tar 8.1.12 instead of 7.5.x, which fixes the published node-tar advisories. Extraction is also stricter: it still checks every member before it writes any file, and now also refuses input that is not gzip, a decompressed stream larger than the extraction caps allow, member types that tar skips, and any member described by a PAX or GNU long-name header. The docs already excluded those headers, but tar 7 applied them to the next member without reporting them, so they were not refused. Published SignKit bundles contain none of these and extract as before. This takes effect when create-signkit is next published. See [create-signkit](docs/architecture/create-signkit.md) ([#337](https://github.com/d6e-ai/signkit/pull/337)).
+
 ## [1.1.0] - 2026-12-22
 
 SignKit 1.1.0 (app and Rust CLI). create-signkit is unchanged: create-signkit 1.0.0 installs and upgrades to this release.

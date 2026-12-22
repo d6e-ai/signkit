@@ -1,7 +1,8 @@
 import { join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { Parser, x as tarExtract } from 'tar';
+import { createGunzip } from 'node:zlib';
+import { Parser, extract as tarExtract, type EntryData } from 'tar';
 import { MAX_EXTRACT_ENTRIES, MAX_EXTRACT_UNCOMPRESSED_BYTES } from '../constants.js';
 import { generic } from '../cli/errors.js';
 import type { FileSystem } from '../runtime/fs.js';
@@ -30,6 +31,9 @@ export interface ExtractLimits {
 
 const ALLOWED_TAR_TYPES = new Set(['File', 'OldFile', 'Directory', 'ContiguousFile']);
 const REGULAR_FILE_TYPES = new Set(['File', 'OldFile', 'ContiguousFile']);
+// Besides file bytes, a tar stream holds a 512-byte header and at most 511 bytes of padding per
+// member, the end-of-archive blocks, and the record padding that tar programs add at the end.
+const TAR_STREAM_SLACK_BYTES = 64 * 1024;
 
 export function createTarGzExtractor(fs: FileSystem): BundleExtractor {
 	return {
@@ -58,54 +62,61 @@ export async function extractTarGz(
 	const budget = createTarBudget(limits);
 	await assertSafeTarContents(archive, root, budget);
 	const extractBudget = createTarBudget(limits);
-	await pipeline(
-		Readable.from([Buffer.from(archive)]),
-		tarExtract({
-			cwd: destDir,
-			gzip: true,
-			strict: true,
-			preservePaths: false,
-			filter(entryPath, entry) {
-				accountTarMember(String(entryPath), entry, root, extractBudget);
-				return true;
-			}
-		})
-	);
+	await tarExtract({
+		cwd: root,
+		input: archive,
+		strict: true,
+		preservePaths: false,
+		filter(entryPath, entry) {
+			accountTarMember(entryPath, entry, root, extractBudget);
+			return true;
+		}
+	});
 }
 
+/**
+ * Reads the whole archive before anything is written. The stream must be gzip, each member is
+ * checked, and the decompressed stream is bounded. The parser reports every member header that is
+ * not a PAX or GNU extension, including types that tar skips on extraction, and gives each member
+ * the extension headers that came before it.
+ */
 export async function assertSafeTarContents(
 	archive: Uint8Array,
 	root: string,
 	budget: TarBudget = createTarBudget()
 ): Promise<void> {
-	const parser = new Parser({ gzip: true, strict: true });
-	await new Promise<void>((resolveP, reject) => {
-		let settled = false;
-		const fail = (error: unknown) => {
-			if (settled) return;
-			settled = true;
-			parser.abort(error instanceof Error ? error : new Error(String(error)));
-			reject(error instanceof Error ? error : new Error(String(error)));
-		};
-		const done = () => {
-			if (settled) return;
-			settled = true;
-			resolveP();
-		};
-		parser.on('entry', (entry) => {
-			try {
-				accountTarMember(String(entry.path), entry, root, budget);
-				entry.resume();
-			} catch (error) {
-				fail(error);
+	// With strict set, the parser throws on a bad checksum, a truncated body, or input that is not
+	// tar, instead of skipping the header.
+	const parser = new Parser({ strict: true });
+	const maxStreamBytes = maxTarStreamBytes(budget);
+	let streamBytes = 0;
+	const drain = () => {
+		for (let event = parser.next(); event; event = parser.next()) {
+			if (event.type === 'entry') {
+				accountTarMember(event.entry.path, event.entry, root, budget);
 			}
-		});
-		parser.on('error', fail);
-		parser.on('end', done);
-		Readable.from([Buffer.from(archive)])
-			.pipe(parser)
-			.on('error', fail);
-	});
+		}
+	};
+	await pipeline(
+		Readable.from([Buffer.from(archive)]),
+		createGunzip(),
+		async (chunks: AsyncIterable<Buffer>) => {
+			for await (const chunk of chunks) {
+				streamBytes += chunk.length;
+				if (streamBytes > maxStreamBytes) {
+					throw generic('archive uncompressed size exceeds limit');
+				}
+				parser.push(chunk);
+				drain();
+			}
+			parser.end();
+			drain();
+		}
+	);
+}
+
+function maxTarStreamBytes(budget: TarBudget): number {
+	return budget.maxUncompressedBytes + (budget.maxEntries + 1) * 1024 + TAR_STREAM_SLACK_BYTES;
 }
 
 export function createTarBudget(limits: ExtractLimits = {}): TarBudget {
@@ -165,16 +176,18 @@ export function normalizeEntryPath(entryPath: string): string | undefined {
 
 function accountTarMember(
 	entryPath: string,
-	entry: unknown,
+	entry: EntryData,
 	root: string,
 	budget: TarBudget
 ): void {
-	if (isMetaTarMember(entry)) {
+	// tar applies PAX and GNU long-name headers to the member after them instead of reporting them
+	// as members, so refuse the member that carries one.
+	if (entry.extended !== undefined || entry.globalExtended !== undefined) {
 		throw generic(
-			`refusing archive member ${entryPath}: type ${tarEntryType(entry) ?? 'unknown'} is not a regular file or directory`
+			`refusing archive member ${entryPath}: PAX and GNU extension headers are not allowed`
 		);
 	}
-	const type = tarEntryType(entry);
+	const type = entry.type;
 	assertAllowedTarMember(entryPath, type);
 	if (destinationUnderRoot(root, entryPath) === undefined) {
 		throw generic(`refusing archive member with unsafe path: ${entryPath}`);
@@ -183,9 +196,9 @@ function accountTarMember(
 	if (budget.entries > budget.maxEntries) {
 		throw generic('archive entry count exceeds limit');
 	}
-	if (type !== undefined && isRegularTarFileType(type)) {
-		const size = tarEntrySize(entry);
-		if (size === undefined || !Number.isFinite(size) || size < 0) {
+	if (isRegularTarFileType(type)) {
+		const size = entry.size;
+		if (!Number.isFinite(size) || size < 0) {
 			throw generic(`archive regular file ${entryPath} is missing a usable size`);
 		}
 		budget.uncompressedBytes += size;
@@ -193,38 +206,6 @@ function accountTarMember(
 			throw generic('archive uncompressed size exceeds limit');
 		}
 	}
-}
-
-function isMetaTarMember(entry: unknown): boolean {
-	if (!entry || typeof entry !== 'object') {
-		return false;
-	}
-	if ('meta' in entry && entry.meta === true) {
-		return true;
-	}
-	const type = tarEntryType(entry);
-	return (
-		type === 'ExtendedHeader' ||
-		type === 'GlobalExtendedHeader' ||
-		type === 'NextFileHasLongPath' ||
-		type === 'NextFileHasLongLinkpath' ||
-		type === 'OldGnuLongPath' ||
-		type === 'OldExtendedHeader'
-	);
-}
-
-function tarEntryType(entry: unknown): string | undefined {
-	if (!entry || typeof entry !== 'object' || !('type' in entry)) {
-		return undefined;
-	}
-	return typeof entry.type === 'string' ? entry.type : undefined;
-}
-
-function tarEntrySize(entry: unknown): number | undefined {
-	if (!entry || typeof entry !== 'object' || !('size' in entry)) {
-		return undefined;
-	}
-	return typeof entry.size === 'number' ? entry.size : undefined;
 }
 
 async function locateBundle(
