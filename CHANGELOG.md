@@ -6,13 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+SignKit 1.2.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
 ### Added
 
 - Recipient pages (`/sign`, `/c`) show the OEM brand name and logo that D6E Auth returns for this server (`GET /api/v1/console/server-branding`), still served by SignKit itself: the logo is proxied at `/branding/logo`, so the pages' content security policy is unchanged. Results are cached, and SignKit's own name is shown when none is set, the endpoint is missing, or D6E Auth is unavailable. No new settings or migration. See [recipient-page branding](docs/architecture/recipient-branding.md) ([#346](https://github.com/d6e-ai/signkit/pull/346)).
 
+### Changed
+
+- Dependency updates from dependabot for npm, the Rust CLI, and GitHub Actions ([#336](https://github.com/d6e-ai/signkit/pull/336)).
+
 ### Fixed
 
 - On Cloudflare Workers, invitation notes to D6E Auth, their withdrawals, webhook deliveries, and the DNS-over-HTTPS check of webhook hosts are sent. They used `redirect: 'error'`, which Workers rejects before sending the request, so none of them left the server; Node servers were not affected. Redirects are still refused and never followed. Invitation notes and webhook deliveries with attempts left are retried after the upgrade, but one that already failed for good is not: create a new invitation for an invitee who received no email ([#347](https://github.com/d6e-ai/signkit/issues/347)).
+
+### Security
+
+- No change to authentication or authorization. The brand name and logo address are read from D6E Auth with the server's existing credentials, which are never sent with the logo request; the logo must be an allowed image type and is served from SignKit's own origin under a restrictive content security policy. The residual risks listed for 1.0.0 still apply.
 
 ## [1.1.0] - 2026-12-22
 
