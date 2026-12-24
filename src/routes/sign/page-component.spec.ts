@@ -74,7 +74,8 @@ function activeData(
 		documents: sentDocuments,
 		source: 'document-set',
 		fields: overrides.fields ?? [],
-		fieldGeneration: 1
+		fieldGeneration: 1,
+		branding: null
 	} as PageData;
 }
 
@@ -94,6 +95,18 @@ describe('recipient signing page', () => {
 		expect(body).not.toContain('Markdown');
 		expect(body).not.toContain('External images are omitted');
 		expect(body).not.toContain('Exact Markdown source');
+	});
+
+	it('renders the OEM brand name in the page title when provided', () => {
+		const { head } = render(SignPage, {
+			props: {
+				data: {
+					...activeData(),
+					branding: { name: 'パートナー電子契約', logoUrl: 'https://auth.example.com/logo.png' }
+				}
+			}
+		});
+		expect(head).toContain('パートナー電子契約');
 	});
 
 	it('uses the shared container rather than an arbitrary max width', () => {

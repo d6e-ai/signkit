@@ -77,7 +77,8 @@ function fixture(role: 'signer' | 'approver' = 'signer'): PageData {
 		],
 		source: 'document-set',
 		fields: role === 'signer' ? fields : [],
-		fieldGeneration: 1
+		fieldGeneration: 1,
+		branding: null
 	} as PageData;
 }
 

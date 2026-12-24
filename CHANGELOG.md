@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Recipient pages (`/sign`, `/c`) show the OEM brand name and logo that D6E Auth returns for this server (`GET /api/v1/console/server-branding`), still served by SignKit itself: the logo is proxied at `/branding/logo`, so the pages' content security policy is unchanged. Results are cached, and SignKit's own name is shown when none is set, the endpoint is missing, or D6E Auth is unavailable. No new settings or migration. See [recipient-page branding](docs/architecture/recipient-branding.md) ([#346](https://github.com/d6e-ai/signkit/pull/346)).
+
 ### Fixed
 
 - On Cloudflare Workers, invitation notes to D6E Auth, their withdrawals, webhook deliveries, and the DNS-over-HTTPS check of webhook hosts are sent. They used `redirect: 'error'`, which Workers rejects before sending the request, so none of them left the server; Node servers were not affected. Redirects are still refused and never followed. Invitation notes and webhook deliveries with attempts left are retried after the upgrade, but one that already failed for good is not: create a new invitation for an invitee who received no email ([#347](https://github.com/d6e-ai/signkit/issues/347)).

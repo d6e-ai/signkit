@@ -1,6 +1,10 @@
 import { isHttpError, isRedirect } from '@sveltejs/kit';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const privateEnv = vi.hoisted<Record<string, string | undefined>>(() => ({}));
+vi.mock('$env/dynamic/private', () => ({ env: privateEnv }));
+
+const { resetRecipientBrandingCacheForTests } = await import('$lib/server/recipient-branding');
 const { load } = await import('./+layout.server');
 
 const CONSOLE_URL: string = 'https://console.example.com/signkit/console';
@@ -24,17 +28,63 @@ async function outcome(
 	}
 }
 
+afterEach((): void => {
+	for (const key of Object.keys(privateEnv)) delete privateEnv[key];
+	resetRecipientBrandingCacheForTests();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
 describe('root layout', () => {
-	it('renders recipient pages on every server', async () => {
+	it('renders recipient pages on every server with default branding when cloud branding is unconfigured', async () => {
 		for (const pathname of [
 			'/s/token',
 			'/sign',
 			'/ja/sign/01900000-0000-7000-8000-000000000001',
 			'/c/token/view'
 		]) {
-			expect(await outcome(load(event(pathname, CONSOLE_URL)))).toEqual({ data: {} });
-			expect(await outcome(load(event(pathname)))).toEqual({ data: {} });
+			expect(await outcome(load(event(pathname, CONSOLE_URL)))).toEqual({
+				data: { branding: null }
+			});
+			expect(await outcome(load(event(pathname)))).toEqual({
+				data: { branding: null }
+			});
 		}
+	});
+
+	it('resolves cloud OEM branding on recipient pages and skips branding fetches on redirected operator pages', async () => {
+		Object.assign(privateEnv, {
+			D6E_AUTH_BASE_URL: 'https://console.example.com',
+			D6E_AUTH_CLIENT_ID: 'd6e_client',
+			D6E_AUTH_CLIENT_SECRET: 'd6es_secret'
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(
+					JSON.stringify({
+						brandName: 'パートナー電子契約',
+						logoUrl: '/brands/partner.png'
+					}),
+					{ status: 200 }
+				)
+		);
+		vi.stubGlobal('fetch', fetchMock);
+
+		// Redirected operator paths must not query cloud branding.
+		expect(await outcome(load(event('/', CONSOLE_URL)))).toEqual({ redirect: CONSOLE_URL });
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		expect(
+			await outcome(load(event('/ja/sign/01900000-0000-7000-8000-000000000001', CONSOLE_URL)))
+		).toEqual({
+			data: {
+				branding: {
+					name: 'パートナー電子契約',
+					logoUrl: expect.stringMatching(/^\/branding\/logo\?v=[0-9a-f]{16}$/)
+				}
+			}
+		});
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('sends every other page, including old operator links, to the console', async () => {

@@ -1,7 +1,9 @@
 import { error, redirect } from '@sveltejs/kit';
 import type { LayoutServerLoad } from './$types';
+import type { RecipientBranding } from '$lib/domain/recipient-branding';
 import { isRecipientSurfacePath } from '$lib/navigation/recipient-surface';
 import { resolveConsoleUrl } from '$lib/server/console-url';
+import { resolveRecipientBrandingForPage } from '$lib/server/recipient-branding';
 
 /**
  * This server renders only recipient pages (`/s`, `/sign`, `/c`): their
@@ -16,7 +18,10 @@ import { resolveConsoleUrl } from '$lib/server/console-url';
  * in its data-request form during client-side navigation.
  */
 export const load: LayoutServerLoad = async ({ platform, url }) => {
-	if (isRecipientSurfacePath(url.pathname)) return {};
+	if (isRecipientSurfacePath(url.pathname)) {
+		const branding: RecipientBranding | null = await resolveRecipientBrandingForPage({ platform });
+		return { branding };
+	}
 	const consoleUrl: string | null = resolveConsoleUrl(platform);
 	if (consoleUrl === null) {
 		error(503, 'This SignKit server is not registered with a d6e console.');
