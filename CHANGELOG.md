@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On Cloudflare Workers, invitation notes to D6E Auth, their withdrawals, webhook deliveries, and the DNS-over-HTTPS check of webhook hosts are sent. They used `redirect: 'error'`, which Workers rejects before sending the request, so none of them left the server; Node servers were not affected. Redirects are still refused and never followed. Invitation notes and webhook deliveries with attempts left are retried after the upgrade, but one that already failed for good is not: create a new invitation for an invitee who received no email ([#347](https://github.com/d6e-ai/signkit/issues/347)).
+
 ## [1.1.0] - 2026-12-22
 
 SignKit 1.1.0 (app and Rust CLI). create-signkit is unchanged: create-signkit 1.0.0 installs and upgrades to this release.

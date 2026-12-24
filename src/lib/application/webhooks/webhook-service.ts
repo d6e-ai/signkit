@@ -40,6 +40,12 @@ import {
 import type { WebhookSigningSecretSealer } from '$lib/security/webhook-signing-secret';
 
 const MAX_CREDENTIAL_ATTEMPTS: number = 3;
+/**
+ * The redirect statuses of the Fetch standard. A refused redirect is recorded as
+ * a retryable `network_error` without a status, the result `redirect: 'error'`
+ * gives for exactly these statuses.
+ */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 export class InvalidWebhookRequestError extends Error {
 	constructor(message: string) {
@@ -421,7 +427,10 @@ export async function dispatchWebhook(
 	try {
 		response = await fetch(request.url, {
 			method: 'POST',
-			redirect: 'error',
+			// Never followed, so the signed payload stays on the checked host: a 3xx
+			// is returned as is and handled as a failure below. (Cloudflare Workers
+			// rejects `redirect: 'error'` before sending the request.)
+			redirect: 'manual',
 			headers: {
 				'content-type': 'application/json',
 				'signkit-event': request.eventType,
@@ -434,6 +443,10 @@ export async function dispatchWebhook(
 			signal: AbortSignal.timeout(10_000)
 		});
 	} catch {
+		return { ok: false, retryable: true, status: null, errorCode: 'network_error' };
+	}
+	if (REDIRECT_STATUSES.has(response.status)) {
+		await response.body?.cancel().catch((): void => undefined);
 		return { ok: false, retryable: true, status: null, errorCode: 'network_error' };
 	}
 	if (response.status >= 200 && response.status < 300) {

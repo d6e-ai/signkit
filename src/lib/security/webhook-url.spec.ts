@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startRedirectServer } from '$lib/testing/redirect-server';
 import {
 	WebhookTargetRejectedError,
 	assertWebhookHttpsUrl,
@@ -120,6 +121,20 @@ describe('resolvePublicWebhookAddresses DoH fallback', () => {
 		await expect(resolvePublicWebhookAddresses('hooks.example.com')).rejects.toBeInstanceOf(
 			WebhookTargetRejectedError
 		);
+	});
+
+	it('rejects a DoH redirect without contacting its target', async () => {
+		const server = await startRedirectServer(302);
+		const nodeFetch: typeof fetch = fetch;
+		vi.stubGlobal('fetch', (_url: URL, init: RequestInit) => nodeFetch(server.origin, init));
+		try {
+			await expect(resolvePublicWebhookAddresses('hooks.example.com')).rejects.toThrow(
+				new WebhookTargetRejectedError('Webhook hostname did not resolve')
+			);
+			await vi.waitFor(() => expect(server.counts).toEqual({ redirected: 2, followed: 0 }));
+		} finally {
+			await server.close();
+		}
 	});
 
 	it('memoizes DoH resolution once per hostname for a drain batch', async () => {

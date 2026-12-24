@@ -118,7 +118,9 @@ async function lookupDoh(hostname: string, type: 'A' | 'AAAA'): Promise<readonly
 	try {
 		response = await fetch(url, {
 			method: 'GET',
-			redirect: 'error',
+			// Never followed: a 3xx is returned as is and rejected below. (Cloudflare
+			// Workers rejects `redirect: 'error'` before sending the request.)
+			redirect: 'manual',
 			headers: { accept: 'application/dns-json' },
 			signal: AbortSignal.timeout(5_000)
 		});
