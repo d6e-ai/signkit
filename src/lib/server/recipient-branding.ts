@@ -23,7 +23,8 @@ import { serverClientCredentials, type ServerClientCredentials } from './d6e-aut
  * - Bounded latency and memory: short timeout, capped response bodies, LRU
  *   caches storing plain data values only (never request-bound Promises, to
  *   stay safe on Cloudflare Workers), generation tracking so an in-flight
- *   refresh cannot repopulate caches after a 401/403 revocation, and a short
+ *   refresh cannot repopulate caches after a 401/403 revocation, newest-wins
+ *   writes so a slow request cannot undo a later one's result, and a short
  *   retry backoff so upstream outages and rejections do not add a request (and
  *   its latency) to every page load.
  * - Two-tier cache + stale-on-error fallback: fresh responses are served for
@@ -69,6 +70,11 @@ export interface RecipientBrandingLogoAsset {
 	contentType: string;
 }
 
+export interface RecipientBrandingLogo extends RecipientBrandingLogoAsset {
+	/** The `v` value of the page path that names this logo's upstream URL. */
+	version: string;
+}
+
 interface CachedLogoRecord {
 	asset: RecipientBrandingLogoAsset | null;
 	cachedAt: number;
@@ -107,6 +113,9 @@ export async function resolveRecipientBranding(
 
 	const nowMs: number = (context.now ?? Date.now)();
 	const cacheKey: string = `${credentials.baseUrl}\0${credentials.clientId}`;
+	// Captured with the memory read, before any await: a 401/403 seen by another
+	// request from here on invalidates everything this one has read or will read.
+	const startedGeneration: number = currentGeneration(cacheKey);
 
 	const memoryEntry: CachedBrandingRecord | undefined = readLruEntry(memoryCache, cacheKey);
 	if (memoryEntry !== undefined) {
@@ -128,8 +137,17 @@ export async function resolveRecipientBranding(
 			edgeCacheRequest,
 			credentials.baseUrl
 		);
+		if (currentGeneration(cacheKey) !== startedGeneration) return null;
 		if (edgeEntry !== null) {
 			if (isFresh(edgeEntry.cachedAt, nowMs)) {
+				const concurrent: CachedBrandingRecord | undefined = readConcurrentEntry(
+					memoryCache,
+					cacheKey,
+					memoryEntry
+				);
+				if (concurrent !== undefined && concurrent.cachedAt > edgeEntry.cachedAt) {
+					return concurrent.branding;
+				}
 				writeLruEntry(memoryCache, cacheKey, edgeEntry);
 				return edgeEntry.branding;
 			}
@@ -142,14 +160,10 @@ export async function resolveRecipientBranding(
 		}
 	}
 
-	const startedGeneration: number = memoryCacheGenerations.get(cacheKey) ?? 0;
 	const outcome: FetchBrandingOutcome = await fetchBrandingFromCloud(credentials);
 
 	if (outcome.kind === 'unauthorized') {
-		memoryCacheGenerations.set(
-			cacheKey,
-			Math.max(startedGeneration, currentGeneration(cacheKey)) + 1
-		);
+		memoryCacheGenerations.set(cacheKey, currentGeneration(cacheKey) + 1);
 		// Replace the revoked branding with the default, and hold off the next
 		// attempt so a rejected client does not send one request per page view.
 		writeLruEntry(memoryCache, cacheKey, defaultBrandingBackoffRecord(nowMs));
@@ -159,12 +173,18 @@ export async function resolveRecipientBranding(
 		return null;
 	}
 
+	// If a concurrent request observed a 401/403 while this one was in flight, do
+	// not serve or cache the superseded result, nor the stale copy read before it.
+	if (currentGeneration(cacheKey) !== startedGeneration) return null;
+	const concurrent: CachedBrandingRecord | undefined = readConcurrentEntry(
+		memoryCache,
+		cacheKey,
+		memoryEntry
+	);
+
 	if (outcome.kind === 'ok') {
-		// If a concurrent request observed a 401/403 while this fetch was in flight,
-		// do not repopulate the caches with the superseded result.
-		if (currentGeneration(cacheKey) !== startedGeneration) {
-			return null;
-		}
+		// A request that started later already stored its answer: keep the newer one.
+		if (concurrent !== undefined && concurrent.cachedAt > nowMs) return concurrent.branding;
 		const freshRecord: CachedBrandingRecord = { branding: outcome.branding, cachedAt: nowMs };
 		writeLruEntry(memoryCache, cacheKey, freshRecord);
 		if (edgeCache !== null && edgeCacheRequest !== null) {
@@ -173,19 +193,22 @@ export async function resolveRecipientBranding(
 		return outcome.branding;
 	}
 
+	// This request failed, but another one stored something newer meanwhile.
+	if (concurrent !== undefined && isNewerThan(concurrent, staleCandidate)) {
+		return concurrent.branding;
+	}
+
 	// Transient outage: record a short retry backoff so subsequent page loads
 	// serve stale branding (or default) without hitting the timeout every time.
-	if (currentGeneration(cacheKey) === startedGeneration) {
-		const backoffRecord: CachedBrandingRecord =
-			staleCandidate !== null
-				? {
-						branding: staleCandidate.branding,
-						cachedAt: staleCandidate.cachedAt,
-						retryAfter: nowMs + BRANDING_ERROR_RETRY_DELAY_MS
-					}
-				: defaultBrandingBackoffRecord(nowMs);
-		writeLruEntry(memoryCache, cacheKey, backoffRecord);
-	}
+	const backoffRecord: CachedBrandingRecord =
+		staleCandidate !== null
+			? {
+					branding: staleCandidate.branding,
+					cachedAt: staleCandidate.cachedAt,
+					retryAfter: nowMs + BRANDING_ERROR_RETRY_DELAY_MS
+				}
+			: defaultBrandingBackoffRecord(nowMs);
+	writeLruEntry(memoryCache, cacheKey, backoffRecord);
 	return staleCandidate?.branding ?? null;
 }
 
@@ -221,12 +244,21 @@ export async function resolveRecipientBrandingForPage(
  */
 export async function resolveRecipientBrandingLogo(
 	context: ResolveRecipientBrandingContext = {}
-): Promise<RecipientBrandingLogoAsset | null> {
+): Promise<RecipientBrandingLogo | null> {
 	const branding: RecipientBranding | null = await resolveRecipientBranding(context);
 	if (branding === null || branding.logoUrl === null) return null;
+	const [asset, version]: [RecipientBrandingLogoAsset | null, string] = await Promise.all([
+		resolveLogoAsset(context, branding.logoUrl),
+		buildLogoVersion(branding.logoUrl)
+	]);
+	return asset === null ? null : { ...asset, version };
+}
 
+async function resolveLogoAsset(
+	context: ResolveRecipientBrandingContext,
+	logoUrl: string
+): Promise<RecipientBrandingLogoAsset | null> {
 	const nowMs: number = (context.now ?? Date.now)();
-	const logoUrl: string = branding.logoUrl;
 
 	const memoryEntry: CachedLogoRecord | undefined = readLruEntry(logoMemoryCache, logoUrl);
 	if (memoryEntry !== undefined) {
@@ -246,6 +278,14 @@ export async function resolveRecipientBrandingLogo(
 		const edgeEntry: CachedLogoRecord | null = await readLogoEdgeCache(edgeCache, edgeCacheRequest);
 		if (edgeEntry !== null) {
 			if (isFresh(edgeEntry.cachedAt, nowMs)) {
+				const concurrent: CachedLogoRecord | undefined = readConcurrentEntry(
+					logoMemoryCache,
+					logoUrl,
+					memoryEntry
+				);
+				if (concurrent !== undefined && concurrent.cachedAt > edgeEntry.cachedAt) {
+					return concurrent.asset;
+				}
 				writeLruEntry(logoMemoryCache, logoUrl, edgeEntry);
 				return edgeEntry.asset;
 			}
@@ -259,7 +299,15 @@ export async function resolveRecipientBrandingLogo(
 	}
 
 	const outcome: FetchLogoOutcome = await fetchLogoFromUpstream(logoUrl);
+	const concurrent: CachedLogoRecord | undefined = readConcurrentEntry(
+		logoMemoryCache,
+		logoUrl,
+		memoryEntry
+	);
 	if (outcome.kind === 'ok') {
+		// A request that started later already stored its answer (for example, that
+		// the logo was removed): keep the newer one in both caches.
+		if (concurrent !== undefined && concurrent.cachedAt > nowMs) return concurrent.asset;
 		const freshRecord: CachedLogoRecord = { asset: outcome.asset, cachedAt: nowMs };
 		writeLruEntry(logoMemoryCache, logoUrl, freshRecord);
 		if (edgeCache !== null && edgeCacheRequest !== null) {
@@ -268,6 +316,11 @@ export async function resolveRecipientBrandingLogo(
 			scheduleLogoEdgeCacheWrite(context.platform, edgeCache, edgeCacheRequest, freshRecord);
 		}
 		return outcome.asset;
+	}
+
+	// This request failed, but another one stored something newer meanwhile.
+	if (concurrent !== undefined && isNewerThan(concurrent, staleCandidate)) {
+		return concurrent.asset;
 	}
 
 	const backoffRecord: CachedLogoRecord =
@@ -287,8 +340,11 @@ export async function resolveRecipientBrandingLogo(
 }
 
 export async function buildSameOriginLogoPath(upstreamLogoUrl: string): Promise<string> {
-	const digest: string = await sha256Hex(upstreamLogoUrl);
-	return `${BRANDING_LOGO_ROUTE_PATH}?v=${digest.slice(0, 16)}`;
+	return `${BRANDING_LOGO_ROUTE_PATH}?v=${await buildLogoVersion(upstreamLogoUrl)}`;
+}
+
+async function buildLogoVersion(upstreamLogoUrl: string): Promise<string> {
+	return (await sha256Hex(upstreamLogoUrl)).slice(0, 16);
 }
 
 type FetchBrandingOutcome =
@@ -517,6 +573,23 @@ function isStaleUsable(cachedAt: number, nowMs: number): boolean {
 
 function isInRetryBackoff(retryAfter: number | undefined, nowMs: number): boolean {
 	return retryAfter !== undefined && nowMs < retryAfter;
+}
+
+function isNewerThan(record: { cachedAt: number }, other: { cachedAt: number } | null): boolean {
+	return other === null || record.cachedAt > other.cachedAt;
+}
+
+/**
+ * The record another request stored in memory while this one awaited I/O, or
+ * undefined when the entry is still the one this request started with.
+ */
+function readConcurrentEntry<T>(
+	cache: Map<string, T>,
+	cacheKey: string,
+	initial: T | undefined
+): T | undefined {
+	const latest: T | undefined = cache.get(cacheKey);
+	return latest === initial ? undefined : latest;
 }
 
 function readLruEntry<T>(cache: Map<string, T>, cacheKey: string): T | undefined {

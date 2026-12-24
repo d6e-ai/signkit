@@ -80,6 +80,21 @@ function edgePlatform(edge: { cache: Cache }): {
 	};
 }
 
+/** A response the test releases by hand, to keep one request in flight. */
+function deferredResponse(): {
+	promise: Promise<Response>;
+	resolve: (response: Response) => void;
+	reject: (error: Error) => void;
+} {
+	let resolve!: (response: Response) => void;
+	let reject!: (error: Error) => void;
+	const promise: Promise<Response> = new Promise<Response>((onResolve, onReject) => {
+		resolve = onResolve;
+		reject = onReject;
+	});
+	return { promise, resolve, reject };
+}
+
 const httpServers: Server[] = [];
 
 async function listen(
@@ -431,17 +446,103 @@ describe('resolveRecipientBranding', () => {
 		const fetchMock = vi
 			.fn()
 			.mockReturnValueOnce(slowPromise)
-			.mockResolvedValueOnce(new Response('{"error":"invalid_client"}', { status: 401 }));
+			.mockResolvedValueOnce(new Response('{"error":"invalid_client"}', { status: 401 }))
+			.mockResolvedValueOnce(new Response(null, { status: 503 }));
 		vi.stubGlobal('fetch', fetchMock);
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
 
-		const firstCall = resolveRecipientBranding({ now: () => 10_000 });
-		const secondCall = resolveRecipientBranding({ now: () => 10_001 });
+		const firstCall = resolveRecipientBranding({ platform, now: () => 10_000 });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		const secondCall = resolveRecipientBranding({ platform, now: () => 10_001 });
 		expect(await secondCall).toBeNull();
 
 		releaseSlowFetch(
 			new Response(JSON.stringify({ brandName: 'Revoked Brand', logoUrl: null }), { status: 200 })
 		);
 		expect(await firstCall).toBeNull();
+		await settle();
+		expect(edge.store.size).toBe(0);
+
+		// Neither memory nor a later outage brings the superseded answer back.
+		expect(await resolveRecipientBranding({ platform, now: () => 10_002 })).toBeNull();
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		const outageAt: number = 10_001 + BRANDING_ERROR_RETRY_DELAY_MS;
+		expect(await resolveRecipientBranding({ platform, now: () => outageAt })).toBeNull();
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+	});
+
+	it('does not reuse a stale copy read before a concurrent 401 when its own fetch then fails', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ brandName: 'Revoked Brand', logoUrl: null }), { status: 200 })
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 401 }))
+			.mockRejectedValueOnce(new TypeError('network down'))
+			.mockImplementation(async () => new Response(null, { status: 503 }));
+		vi.stubGlobal('fetch', fetchMock);
+
+		const t0: number = 1_000;
+		await resolveRecipientBranding({ platform, now: () => t0 });
+		await settle();
+
+		// The first request reads the stale memory entry, then waits on the edge cache
+		// while a second request is rejected and clears both caches.
+		const staleAt: number = t0 + BRANDING_FRESH_TTL_MS;
+		let releaseEdgeRead!: () => void;
+		const edgeReadGate: Promise<void> = new Promise<void>((resolve) => {
+			releaseEdgeRead = resolve;
+		});
+		edge.matchMock.mockImplementationOnce(async (): Promise<undefined> => {
+			await edgeReadGate;
+			return undefined;
+		});
+		const firstCall = resolveRecipientBranding({ platform, now: () => staleAt });
+		await vi.waitFor(() => expect(edge.matchMock).toHaveBeenCalledTimes(2));
+		expect(await resolveRecipientBranding({ platform, now: () => staleAt + 1 })).toBeNull();
+		await settle();
+		releaseEdgeRead();
+
+		expect(await firstCall).toBeNull();
+		const outageAt: number = staleAt + 1 + BRANDING_ERROR_RETRY_DELAY_MS;
+		expect(await resolveRecipientBranding({ platform, now: () => outageAt })).toBeNull();
+	});
+
+	it('keeps newer branding when a request that started earlier fails or answers late', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const lateOutcomes: ((slow: ReturnType<typeof deferredResponse>) => void)[] = [
+			(slow) => slow.reject(new DOMException('timed out', 'TimeoutError')),
+			(slow) => slow.resolve(new Response(null, { status: 503 })),
+			(slow) =>
+				slow.resolve(
+					new Response(JSON.stringify({ brandName: 'Old Brand', logoUrl: null }), { status: 200 })
+				)
+		];
+		for (const finishLate of lateOutcomes) {
+			startColdIsolate();
+			const slow = deferredResponse();
+			const fetchMock = vi
+				.fn()
+				.mockReturnValueOnce(slow.promise)
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify({ brandName: 'New Brand', logoUrl: null }), { status: 200 })
+				);
+			vi.stubGlobal('fetch', fetchMock);
+
+			const firstCall = resolveRecipientBranding({ now: () => 1_000 });
+			expect((await resolveRecipientBranding({ now: () => 1_500 }))?.name).toBe('New Brand');
+			finishLate(slow);
+			expect((await firstCall)?.name).toBe('New Brand');
+
+			expect((await resolveRecipientBranding({ now: () => 2_600 }))?.name).toBe('New Brand');
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+		}
 	});
 
 	it('maps upstream logo URLs to same-origin proxy paths for recipient pages', async () => {
@@ -493,11 +594,19 @@ describe('resolveRecipientBranding', () => {
 
 		const t0: number = 10_000;
 		const first = await resolveRecipientBrandingLogo({ now: () => t0 });
-		expect(first).toEqual({ bytes: pngBytes, contentType: 'image/png' });
+		expect(first).toEqual({
+			bytes: pngBytes,
+			contentType: 'image/png',
+			version: expect.stringMatching(/^[0-9a-f]{16}$/)
+		});
 
 		// Fresh cache hit: no extra logo fetch.
 		const second = await resolveRecipientBrandingLogo({ now: () => t0 + 1_000 });
-		expect(second).toEqual({ bytes: pngBytes, contentType: 'image/png' });
+		expect(second).toEqual({
+			bytes: pngBytes,
+			contentType: 'image/png',
+			version: expect.stringMatching(/^[0-9a-f]{16}$/)
+		});
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 
 		// Unsupported content type and oversized logo are rejected.
@@ -690,5 +799,67 @@ describe('resolveRecipientBranding', () => {
 		logoStatus = 503;
 		const outageAt: number = removedAt + BRANDING_FRESH_TTL_MS;
 		expect(await resolveRecipientBrandingLogo({ platform, now: () => outageAt })).toBeNull();
+	});
+
+	it('keeps a logo removed when a request that started earlier answers late', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const logoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+		const image = (): Response =>
+			new Response(logoBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+		const lateResponses: (() => Response)[] = [image, () => new Response(null, { status: 503 })];
+
+		for (const lateResponse of lateResponses) {
+			startColdIsolate();
+			const edge = createFakeEdgeCache();
+			const { platform, settle } = edgePlatform(edge);
+			let logoResponse: () => Response | Promise<Response> = image;
+			let logoRequests: number = 0;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (input: RequestInfo | URL) => {
+					if (String(input).endsWith(BRANDING_PATH)) {
+						return new Response(
+							JSON.stringify({ brandName: 'Partner', logoUrl: 'https://cdn.example.com/a.png' }),
+							{ status: 200 }
+						);
+					}
+					logoRequests += 1;
+					return logoResponse();
+				})
+			);
+			expect(await resolveRecipientBrandingLogo({ platform, now: () => 0 })).not.toBeNull();
+			await settle();
+
+			// One request is still waiting for the image when another learns it is gone.
+			const slow = deferredResponse();
+			logoResponse = () => slow.promise;
+			const startedAt: number = BRANDING_FRESH_TTL_MS;
+			const firstCall = resolveRecipientBrandingLogo({ platform, now: () => startedAt });
+			await vi.waitFor(() => expect(logoRequests).toBe(2));
+			logoResponse = () => new Response(null, { status: 404 });
+			expect(
+				await resolveRecipientBrandingLogo({ platform, now: () => startedAt + 500 })
+			).toBeNull();
+			await settle();
+			slow.resolve(lateResponse());
+			expect(await firstCall).toBeNull();
+			await settle();
+
+			// Memory and the edge cache both keep the removal, also during an outage.
+			logoResponse = () => new Response(null, { status: 503 });
+			expect(
+				await resolveRecipientBrandingLogo({ platform, now: () => startedAt + 1_000 })
+			).toBeNull();
+			startColdIsolate();
+			expect(
+				await resolveRecipientBrandingLogo({ platform, now: () => startedAt + 2_000 })
+			).toBeNull();
+			expect(logoRequests).toBe(3);
+			startColdIsolate();
+			const outageAt: number = startedAt + BRANDING_FRESH_TTL_MS + 1_000;
+			expect(await resolveRecipientBrandingLogo({ platform, now: () => outageAt })).toBeNull();
+			expect(logoRequests).toBe(4);
+		}
 	});
 });

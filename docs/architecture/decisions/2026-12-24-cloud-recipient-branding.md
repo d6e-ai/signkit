@@ -32,5 +32,7 @@ source of truth in D6E Auth, and have SignKit fetch `{ brandName, logoUrl }` ser
   enrolled servers.
 - Cloud outages or missing endpoints cannot break signing: cached branding covers temporary outages
   up to 24 hours, and uncached failures fall back cleanly to the default SignKit brand.
-- OEM branding changes apply across BYOC deployments within the 5-minute fresh cache TTL without
-  redeploying Workers.
+- OEM branding changes apply across BYOC deployments without redeploying Workers: within the
+  5-minute fresh cache TTL while D6E Auth is reachable. An image replaced at the same `logoUrl` can
+  take longer, because browsers and the adapter's response cache keep it for up to 5 more minutes
+  each.

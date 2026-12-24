@@ -78,15 +78,21 @@ access.
   record a 30-second retry backoff so sustained outages do not add latency to every page load, and
   otherwise fall back to default SignKit branding (`null`).
 - Authorization rejections (`401` / `403`): advance the cache generation guard (preventing an
-  in-flight refresh from repopulating caches), clear both caches, and fall back to default branding
-  (`null`). The default is kept in process memory with the same 30-second retry backoff, so a
-  rejected client sends one request per backoff rather than one per page view.
+  in-flight refresh from repopulating caches), clear this process's memory and this data center's
+  edge copy, and fall back to default branding (`null`). The default is kept in process memory with
+  the same 30-second retry backoff, so a rejected client sends one request per backoff rather than
+  one per page view. Other processes notice at their own next refresh.
+- Concurrent requests in one process: the answer to the request that started last wins. A slower,
+  earlier request that then fails or returns an older answer does not replace it, so it cannot bring
+  back a removed logo.
 - Removed logos (`404` / `410` from the logo URL): recorded as "no logo" in both caches, overwriting
   the edge copy of the image, so a later outage cannot bring the old logo back. The Workers cache is
   local to each data center: one that has not seen the removal can still reuse its copy during an
   outage, for up to 24 hours after caching it. To withdraw or replace a logo everywhere, change or
   clear `logoUrl` instead of only deleting the file.
 - Served logos are `Cache-Control: public, max-age=300`, so browsers and the SvelteKit Cloudflare
-  adapter's own response cache can keep showing an image for up to 5 more minutes each.
+  adapter's own response cache can keep showing an image for up to 5 more minutes each. When `v` does
+  not name the logo being served (just after a logo change, while another process still has the
+  previous one), the response is `no-store`, so the old image is not kept under the new path.
 - Failure logs emit only fixed event names plus HTTP status or error name, never credentials or
   configured URLs.
