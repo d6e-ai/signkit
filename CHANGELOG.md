@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Recipient pages (`/sign`, `/c`) show the OEM brand name and logo that D6E Auth returns for this server (`GET /api/v1/console/server-branding`), still served by SignKit itself: the logo is proxied at `/branding/logo`, so the pages' content security policy is unchanged. Results are cached, and SignKit's own name is shown when none is set, the endpoint is missing, or D6E Auth is unavailable. No new settings or migration. See [recipient-page branding](docs/architecture/recipient-branding.md) ([#346](https://github.com/d6e-ai/signkit/pull/346)).
+
 ## [1.1.0] - 2026-12-22
 
 SignKit 1.1.0 (app and Rust CLI). create-signkit is unchanged: create-signkit 1.0.0 installs and upgrades to this release.

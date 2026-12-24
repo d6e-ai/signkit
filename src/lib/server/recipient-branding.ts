@@ -16,14 +16,16 @@ import { serverClientCredentials, type ServerClientCredentials } from './d6e-aut
  *   from this server's same-origin `/branding/logo` endpoint so the strict
  *   `img-src 'self' data:` CSP remains intact.
  * - Authenticated as this registered SignKit server (`Basic client_id:secret`)
- *   for the branding metadata call only, with `redirect: 'error'` so
- *   credentials never follow a redirect. Logo image fetches send no
- *   credentials and also refuse redirects.
+ *   for the branding metadata call only. Both fetches use `redirect: 'manual'`
+ *   and treat any 3xx as a failure, so neither credentials nor requests ever
+ *   reach a redirect target. (Cloudflare Workers rejects `redirect: 'error'`
+ *   before sending the request.) Logo image fetches send no credentials.
  * - Bounded latency and memory: short timeout, capped response bodies, LRU
  *   caches storing plain data values only (never request-bound Promises, to
  *   stay safe on Cloudflare Workers), generation tracking so an in-flight
  *   refresh cannot repopulate caches after a 401/403 revocation, and a short
- *   error backoff so upstream outages do not add latency to every page load.
+ *   retry backoff so upstream outages and rejections do not add a request (and
+ *   its latency) to every page load.
  * - Two-tier cache + stale-on-error fallback: fresh responses are served for
  *   5 minutes without network I/O. On transient upstream failure (timeout,
  *   network error, 5xx, malformed body), cached data up to 24 hours old is
@@ -42,6 +44,9 @@ export const BRANDING_ERROR_RETRY_DELAY_MS: number = 30 * 1000;
 
 const MAX_MEMORY_CACHE_ENTRIES: number = 8;
 const EDGE_CACHE_ORIGIN: string = 'https://signkit-branding.cache.internal';
+const EDGE_CACHED_AT_HEADER: string = 'x-signkit-cached-at';
+/** Marks an edge record that remembers the upstream logo as removed (404/410). */
+const EDGE_LOGO_ABSENT_HEADER: string = 'x-signkit-logo-absent';
 
 const ALLOWED_LOGO_CONTENT_TYPES: ReadonlySet<string> = new Set([
 	'image/png',
@@ -55,7 +60,7 @@ const ALLOWED_LOGO_CONTENT_TYPES: ReadonlySet<string> = new Set([
 interface CachedBrandingRecord {
 	branding: RecipientBranding | null;
 	cachedAt: number;
-	/** Suppresses repeated upstream fetches during a sustained outage. */
+	/** Suppresses repeated upstream fetches during a sustained outage or rejection. */
 	retryAfter?: number;
 }
 
@@ -145,7 +150,9 @@ export async function resolveRecipientBranding(
 			cacheKey,
 			Math.max(startedGeneration, currentGeneration(cacheKey)) + 1
 		);
-		memoryCache.delete(cacheKey);
+		// Replace the revoked branding with the default, and hold off the next
+		// attempt so a rejected client does not send one request per page view.
+		writeLruEntry(memoryCache, cacheKey, defaultBrandingBackoffRecord(nowMs));
 		if (edgeCache !== null && edgeCacheRequest !== null) {
 			scheduleEdgeCacheDelete(context.platform, edgeCache, edgeCacheRequest);
 		}
@@ -176,14 +183,19 @@ export async function resolveRecipientBranding(
 						cachedAt: staleCandidate.cachedAt,
 						retryAfter: nowMs + BRANDING_ERROR_RETRY_DELAY_MS
 					}
-				: {
-						branding: null,
-						cachedAt: nowMs - BRANDING_STALE_TTL_MS - 1,
-						retryAfter: nowMs + BRANDING_ERROR_RETRY_DELAY_MS
-					};
+				: defaultBrandingBackoffRecord(nowMs);
 		writeLruEntry(memoryCache, cacheKey, backoffRecord);
 	}
 	return staleCandidate?.branding ?? null;
+}
+
+/** Default branding that is never fresh or stale-usable, only a retry backoff. */
+function defaultBrandingBackoffRecord(nowMs: number): CachedBrandingRecord {
+	return {
+		branding: null,
+		cachedAt: nowMs - BRANDING_STALE_TTL_MS - 1,
+		retryAfter: nowMs + BRANDING_ERROR_RETRY_DELAY_MS
+	};
 }
 
 /**
@@ -250,14 +262,10 @@ export async function resolveRecipientBrandingLogo(
 	if (outcome.kind === 'ok') {
 		const freshRecord: CachedLogoRecord = { asset: outcome.asset, cachedAt: nowMs };
 		writeLruEntry(logoMemoryCache, logoUrl, freshRecord);
-		if (edgeCache !== null && edgeCacheRequest !== null && outcome.asset !== null) {
-			scheduleLogoEdgeCacheWrite(
-				context.platform,
-				edgeCache,
-				edgeCacheRequest,
-				outcome.asset,
-				nowMs
-			);
+		if (edgeCache !== null && edgeCacheRequest !== null) {
+			// A removed logo (404/410) overwrites the cached image, so another isolate
+			// cannot revive it as a stale fallback during a later outage.
+			scheduleLogoEdgeCacheWrite(context.platform, edgeCache, edgeCacheRequest, freshRecord);
 		}
 		return outcome.asset;
 	}
@@ -301,8 +309,9 @@ async function fetchBrandingFromCloud(
 				authorization: basicAuthorization(credentials),
 				accept: 'application/json'
 			},
-			// The client secret must never follow a redirect elsewhere.
-			redirect: 'error',
+			// The client secret must never follow a redirect: a 3xx is returned as is
+			// and handled as a failure below.
+			redirect: 'manual',
 			signal: AbortSignal.timeout(BRANDING_TIMEOUT_MS)
 		});
 
@@ -378,8 +387,9 @@ async function fetchLogoFromUpstream(logoUrl: string): Promise<FetchLogoOutcome>
 			headers: {
 				accept: 'image/avif,image/webp,image/png,image/jpeg,image/svg+xml,image/gif'
 			},
-			// Never send credentials and never follow redirects to untrusted targets.
-			redirect: 'error',
+			// Never send credentials and never follow redirects to untrusted targets:
+			// a 3xx is returned as is and handled as a failure below.
+			redirect: 'manual',
 			signal: AbortSignal.timeout(BRANDING_TIMEOUT_MS)
 		});
 
@@ -581,12 +591,17 @@ async function readLogoEdgeCache(cache: Cache, request: Request): Promise<Cached
 	try {
 		const response: Response | undefined = await cache.match(request);
 		if (response === undefined) return null;
+		const cachedAtRaw: string | null = response.headers.get(EDGE_CACHED_AT_HEADER);
+		const cachedAt: number = cachedAtRaw === null ? Number.NaN : Number(cachedAtRaw);
+		if (!Number.isFinite(cachedAt)) return null;
+		if (response.headers.has(EDGE_LOGO_ABSENT_HEADER)) {
+			await response.body?.cancel().catch((): void => undefined);
+			return { asset: null, cachedAt };
+		}
 		const contentType: string | null = normalizeAllowedLogoContentType(
 			response.headers.get('content-type')
 		);
-		const cachedAtRaw: string | null = response.headers.get('x-signkit-cached-at');
-		const cachedAt: number = cachedAtRaw === null ? Number.NaN : Number(cachedAtRaw);
-		if (contentType === null || !Number.isFinite(cachedAt)) return null;
+		if (contentType === null) return null;
 		const bytes: Uint8Array | null = await readBoundedBytes(response, MAX_BRANDING_LOGO_BYTES);
 		if (bytes === null || bytes.byteLength === 0) return null;
 		return { asset: { bytes, contentType }, cachedAt };
@@ -618,19 +633,22 @@ function scheduleLogoEdgeCacheWrite(
 	platform: Readonly<App.Platform> | undefined,
 	cache: Cache,
 	request: Request,
-	asset: RecipientBrandingLogoAsset,
-	cachedAt: number
+	record: CachedLogoRecord
 ): void {
 	const maxAgeSeconds: number = Math.floor(BRANDING_STALE_TTL_MS / 1000);
-	const copy: Uint8Array<ArrayBuffer> = new Uint8Array(asset.bytes.byteLength);
-	copy.set(asset.bytes);
-	const response: Response = new Response(copy, {
-		headers: {
-			'content-type': asset.contentType,
-			'cache-control': `public, max-age=${maxAgeSeconds}`,
-			'x-signkit-cached-at': String(cachedAt)
-		}
+	const headers: Headers = new Headers({
+		'cache-control': `public, max-age=${maxAgeSeconds}`,
+		[EDGE_CACHED_AT_HEADER]: String(record.cachedAt)
 	});
+	let body: Uint8Array<ArrayBuffer> | null = null;
+	if (record.asset === null) {
+		headers.set(EDGE_LOGO_ABSENT_HEADER, '1');
+	} else {
+		headers.set('content-type', record.asset.contentType);
+		body = new Uint8Array(record.asset.bytes.byteLength);
+		body.set(record.asset.bytes);
+	}
+	const response: Response = new Response(body, { headers });
 	scheduleBackgroundWork(
 		platform,
 		cache.put(request, response).catch((): void => undefined)

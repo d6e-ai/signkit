@@ -1,3 +1,5 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const privateEnv = vi.hoisted<Record<string, string | undefined>>(() => ({}));
@@ -56,7 +58,44 @@ function createFakeEdgeCache(): {
 	};
 }
 
-afterEach((): void => {
+/** Forgets process-local state while keeping the edge cache, like a new Worker isolate. */
+function startColdIsolate(): void {
+	resetRecipientBrandingCacheForTests();
+}
+
+function edgePlatform(edge: { cache: Cache }): {
+	platform: App.Platform;
+	settle: () => Promise<void>;
+} {
+	const pending: Promise<unknown>[] = [];
+	const platform = {
+		caches: { default: edge.cache },
+		context: { waitUntil: (work: Promise<unknown>): number => pending.push(work) }
+	} as unknown as App.Platform;
+	return {
+		platform,
+		settle: async (): Promise<void> => {
+			await Promise.all(pending);
+		}
+	};
+}
+
+const httpServers: Server[] = [];
+
+async function listen(
+	handler: (request: IncomingMessage, response: ServerResponse) => void
+): Promise<string> {
+	const server: Server = createServer(handler);
+	httpServers.push(server);
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+afterEach(async (): Promise<void> => {
+	for (const server of httpServers.splice(0)) {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
 	for (const key of Object.keys(privateEnv)) delete privateEnv[key];
 	resetRecipientBrandingCacheForTests();
 	vi.unstubAllGlobals();
@@ -78,7 +117,7 @@ describe('resolveRecipientBranding', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
-	it('fetches branding with Basic auth, redirect:error, and resolves relative logo paths', async () => {
+	it('fetches branding with Basic auth, manual redirects, and resolves relative logo paths', async () => {
 		configure();
 		const fetchMock = vi.fn(
 			async () =>
@@ -101,7 +140,8 @@ describe('resolveRecipientBranding', () => {
 		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe(`https://auth.example.com${BRANDING_PATH}`);
 		expect(init.method).toBe('GET');
-		expect(init.redirect).toBe('error');
+		// Workers rejects 'error' before sending the request.
+		expect(init.redirect).toBe('manual');
 		const headers = new Headers(init.headers);
 		expect(headers.get('authorization')).toBe(`Basic ${btoa('d6e_client:d6es_secret')}`);
 		expect(headers.get('accept')).toBe('application/json');
@@ -244,6 +284,119 @@ describe('resolveRecipientBranding', () => {
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
 
+	it('holds off repeated requests while D6E Auth keeps answering 401/403, then recovers', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		for (const status of [401, 403]) {
+			startColdIsolate();
+			const edge = createFakeEdgeCache();
+			const { platform, settle } = edgePlatform(edge);
+			const body: string = JSON.stringify({
+				brandName: 'Partner Sign',
+				logoUrl: '/assets/partner.png'
+			});
+			let upstream: () => Response = () => new Response(body, { status: 200 });
+			const fetchMock = vi.fn(async () => upstream());
+			vi.stubGlobal('fetch', fetchMock);
+
+			const t0: number = 1_000;
+			expect((await resolveRecipientBranding({ platform, now: () => t0 }))?.name).toBe(
+				'Partner Sign'
+			);
+			await settle();
+
+			// 20 page views and 20 logo requests within the retry delay: one upstream request.
+			upstream = () => new Response(null, { status });
+			const rejectedAt: number = t0 + BRANDING_FRESH_TTL_MS;
+			for (let view: number = 0; view < 20; view += 1) {
+				const now = (): number => rejectedAt + view * 1_000;
+				expect(await resolveRecipientBrandingForPage({ platform, now })).toBeNull();
+				expect(await resolveRecipientBrandingLogo({ platform, now })).toBeNull();
+				await settle();
+			}
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(edge.store.size).toBe(0);
+
+			// Still rejected after the delay: exactly one more attempt, then held off again.
+			const secondAttempt: number = rejectedAt + BRANDING_ERROR_RETRY_DELAY_MS;
+			expect(await resolveRecipientBranding({ platform, now: () => secondAttempt })).toBeNull();
+			expect(await resolveRecipientBranding({ platform, now: () => secondAttempt + 1 })).toBeNull();
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+
+			// Accepted again: branding returns on the next attempt.
+			upstream = () => new Response(body, { status: 200 });
+			const recoveredAt: number = secondAttempt + BRANDING_ERROR_RETRY_DELAY_MS;
+			expect((await resolveRecipientBranding({ platform, now: () => recoveredAt }))?.name).toBe(
+				'Partner Sign'
+			);
+		}
+	});
+
+	it('does not revive revoked branding when an outage follows a 401', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ brandName: 'Revoked Brand', logoUrl: null }), { status: 200 })
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 401 }))
+			.mockImplementation(async () => new Response(null, { status: 503 }));
+		vi.stubGlobal('fetch', fetchMock);
+
+		const t0: number = 1_000;
+		await resolveRecipientBranding({ platform, now: () => t0 });
+		await settle();
+		const rejectedAt: number = t0 + BRANDING_FRESH_TTL_MS;
+		expect(await resolveRecipientBranding({ platform, now: () => rejectedAt })).toBeNull();
+		await settle();
+
+		const outageAt: number = rejectedAt + BRANDING_ERROR_RETRY_DELAY_MS;
+		expect(await resolveRecipientBranding({ platform, now: () => outageAt })).toBeNull();
+		startColdIsolate();
+		expect(await resolveRecipientBranding({ platform, now: () => outageAt })).toBeNull();
+		expect(fetchMock).toHaveBeenCalledTimes(4);
+	});
+
+	it('treats real 3xx responses as failures without contacting the redirect target', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const targetRequests: string[] = [];
+		const target: string = await listen((request, response) => {
+			targetRequests.push(request.url ?? '');
+			response.writeHead(200, { 'content-type': 'application/json' });
+			response.end(JSON.stringify({ brandName: 'Redirected Brand', logoUrl: null }));
+		});
+		let redirectBranding: boolean = true;
+		const authRequests: string[] = [];
+		const auth: string = await listen((request, response) => {
+			authRequests.push(request.url ?? '');
+			if (request.url === BRANDING_PATH && !redirectBranding) {
+				response.writeHead(200, { 'content-type': 'application/json' });
+				response.end(JSON.stringify({ brandName: 'Partner Sign', logoUrl: '/logo.png' }));
+				return;
+			}
+			response.writeHead(302, { location: `${target}/stolen` });
+			response.end();
+		});
+		configure({ D6E_AUTH_BASE_URL: auth, SIGNKIT_CONSOLE_URL: `${auth}/signkit/console` });
+
+		expect(await resolveRecipientBranding({ now: () => 1_000 })).toBeNull();
+		expect(authRequests).toEqual([BRANDING_PATH]);
+
+		redirectBranding = false;
+		startColdIsolate();
+		expect(await resolveRecipientBrandingLogo({ now: () => 1_000 })).toBeNull();
+		expect(authRequests).toEqual([BRANDING_PATH, BRANDING_PATH, '/logo.png']);
+
+		expect(targetRequests).toEqual([]);
+		expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+			{ event: 'recipient_branding_fetch_failed', status: 302 },
+			{ event: 'recipient_branding_logo_fetch_failed', status: 302 }
+		]);
+	});
+
 	it('rejects oversized or malformed responses and falls back safely', async () => {
 		configure();
 		const warn = vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
@@ -327,10 +480,10 @@ describe('resolveRecipientBranding', () => {
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
 			}
-			// Logo fetch must never carry Basic auth and must refuse redirects.
+			// Logo fetch must never carry Basic auth and must not follow redirects.
 			const headers = new Headers(init?.headers);
 			expect(headers.get('authorization')).toBeNull();
-			expect(init?.redirect).toBe('error');
+			expect(init?.redirect).toBe('manual');
 			return new Response(pngBytes, {
 				status: 200,
 				headers: { 'content-type': 'image/png; charset=binary' }
@@ -434,5 +587,108 @@ describe('resolveRecipientBranding', () => {
 			logoUrl: 'https://auth.example.com/partner.png'
 		});
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps a removed logo removed across cold isolates when an outage follows', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const logoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+		const logoUrl: string = 'https://cdn.example.com/partner.png';
+
+		for (const removedStatus of [404, 410]) {
+			startColdIsolate();
+			const edge = createFakeEdgeCache();
+			const { platform, settle } = edgePlatform(edge);
+			let logoStatus: number = 200;
+			let logoRequests: number = 0;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (input: RequestInfo | URL) => {
+					if (String(input).endsWith(BRANDING_PATH)) {
+						return new Response(JSON.stringify({ brandName: 'Partner', logoUrl }), { status: 200 });
+					}
+					logoRequests += 1;
+					return logoStatus === 200
+						? new Response(logoBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+						: new Response(null, { status: logoStatus });
+				})
+			);
+			const minute: number = 60_000;
+			const logoAt = async (at: number): Promise<Uint8Array | null> => {
+				const asset = await resolveRecipientBrandingLogo({ platform, now: () => at });
+				await settle();
+				return asset?.bytes ?? null;
+			};
+
+			expect(await logoAt(0)).toEqual(logoBytes);
+
+			// Before removal, a cold isolate still reuses the edge image during an outage.
+			logoStatus = 503;
+			startColdIsolate();
+			expect(await logoAt(5.5 * minute)).toEqual(logoBytes);
+
+			// The logo is removed: the edge record is overwritten, not left behind.
+			logoStatus = removedStatus;
+			expect(await logoAt(6 * minute)).toBeNull();
+
+			// A cold isolate reuses the removal without asking again.
+			logoStatus = 503;
+			startColdIsolate();
+			const requestsBefore: number = logoRequests;
+			expect(await logoAt(7 * minute)).toBeNull();
+			expect(logoRequests).toBe(requestsBefore);
+
+			// Past the fresh TTL the outage is observed, and the old logo stays gone.
+			for (const at of [12 * minute, 13 * minute, 23 * 60 * minute, 25 * 60 * minute]) {
+				startColdIsolate();
+				expect(await logoAt(at)).toBeNull();
+			}
+			expect(logoRequests).toBe(requestsBefore + 4);
+
+			// A logo published again at the same URL is picked up.
+			logoStatus = 200;
+			startColdIsolate();
+			expect(await logoAt(25 * 60 * minute + 1)).toEqual(logoBytes);
+		}
+	});
+
+	it('prefers a newer edge removal over an older logo still held in memory', async () => {
+		configure();
+		vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
+		const logoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+		let logoStatus: number = 200;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).endsWith(BRANDING_PATH)) {
+					return new Response(
+						JSON.stringify({ brandName: 'Partner', logoUrl: 'https://cdn.example.com/a.png' }),
+						{ status: 200 }
+					);
+				}
+				return logoStatus === 200
+					? new Response(logoBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+					: new Response(null, { status: logoStatus });
+			})
+		);
+
+		expect(await resolveRecipientBrandingLogo({ platform, now: () => 0 })).not.toBeNull();
+		await settle();
+
+		// Another isolate records the removal at the edge while this one keeps its memory.
+		vi.resetModules();
+		const otherIsolate = await import('./recipient-branding');
+		logoStatus = 404;
+		const removedAt: number = BRANDING_FRESH_TTL_MS;
+		expect(
+			await otherIsolate.resolveRecipientBrandingLogo({ platform, now: () => removedAt })
+		).toBeNull();
+		await settle();
+
+		logoStatus = 503;
+		const outageAt: number = removedAt + BRANDING_FRESH_TTL_MS;
+		expect(await resolveRecipientBrandingLogo({ platform, now: () => outageAt })).toBeNull();
 	});
 });

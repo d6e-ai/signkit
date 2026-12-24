@@ -1,3 +1,5 @@
+import { assertWebhookHttpsUrl } from '$lib/security/webhook-url';
+
 /**
  * Pure validation and normalization policy for OEM recipient-page branding
  * supplied by D6E Auth (`/api/v1/console/server-branding`).
@@ -14,11 +16,11 @@ export const RECIPIENT_LOGO_URL_MAX_LENGTH: number = 2048;
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
- * Rejects ASCII control characters (including CR/LF/TAB/NUL) and Unicode BiDi
- * override/isolate controls that can spoof displayed brand text.
+ * Rejects control characters (Cc: CR/LF/TAB/NUL, U+0085), invisible format
+ * characters (Cf: zero-width, BiDi marks/overrides/isolates, BOM), and Unicode
+ * line/paragraph separators, which can hide or spoof displayed brand text.
  */
-// eslint-disable-next-line no-control-regex
-const DISALLOWED_TEXT_CONTROL_PATTERN: RegExp = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+const DISALLOWED_TEXT_PATTERN: RegExp = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 export interface RecipientBranding {
 	/** Display brand name for headers and titles, or null to use the default app name. */
@@ -32,11 +34,11 @@ export type ParseRecipientBrandingResult =
 
 /**
  * Validates and normalizes an OEM brand name. Returns null when blank, overly
- * long, or containing control characters.
+ * long, or containing control or invisible format characters.
  */
 export function parseRecipientBrandName(value: unknown): string | null {
 	if (typeof value !== 'string') return null;
-	if (DISALLOWED_TEXT_CONTROL_PATTERN.test(value)) return null;
+	if (DISALLOWED_TEXT_PATTERN.test(value)) return null;
 	const trimmed: string = value.trim();
 	if (trimmed.length === 0 || trimmed.length > RECIPIENT_BRAND_NAME_MAX_LENGTH) {
 		return null;
@@ -47,34 +49,29 @@ export function parseRecipientBrandName(value: unknown): string | null {
 /**
  * Validates and normalizes a logo image URL.
  *
- * Accepts:
- * - An absolute `https:` URL (or `http:` only for an exact loopback host in
- *   local development), with no credentials or fragment.
- * - A root-relative path starting with `/` (not `//`, no backslashes, no `..`
- *   path segments) when `baseOrigin` is a valid origin, resolved against that
- *   origin and verified to stay on the same origin.
+ * `baseOrigin` is the operator-configured `D6E_AUTH_BASE_URL` origin. Accepts:
+ * - A URL on `baseOrigin` itself, absolute or as a root-relative path starting
+ *   with `/` (not `//`, no backslashes, no `..` path segments).
+ * - An absolute `https:` URL whose host is a public DNS name on the default
+ *   port, under the same host policy as webhook targets.
+ * - An absolute `http:` URL for an exact loopback host, only when `baseOrigin`
+ *   is itself a loopback host (local development).
  *
- * Rejects `javascript:`, `data:`, `blob:`, non-loopback `http:`, protocol-
- * relative URLs, credentials, fragments, control characters, and values longer
- * than {@link RECIPIENT_LOGO_URL_MAX_LENGTH}.
+ * Rejects IP literals and internal hostnames, `javascript:`, `data:`, `blob:`,
+ * other `http:`, protocol-relative URLs, credentials, fragments, control
+ * characters, and values longer than {@link RECIPIENT_LOGO_URL_MAX_LENGTH}.
  */
 export function parseRecipientLogoUrl(value: unknown, baseOrigin?: string): string | null {
 	if (typeof value !== 'string') return null;
-	if (DISALLOWED_TEXT_CONTROL_PATTERN.test(value) || value.includes('\\')) return null;
+	if (DISALLOWED_TEXT_PATTERN.test(value) || value.includes('\\')) return null;
 	const trimmed: string = value.trim();
 	if (trimmed.length === 0 || trimmed.length > RECIPIENT_LOGO_URL_MAX_LENGTH) return null;
 	if (trimmed.includes('#')) return null;
 
+	const base: URL | null = parseLogoBase(baseOrigin);
 	let parsed: URL;
 	if (trimmed.startsWith('/')) {
-		if (trimmed.startsWith('//') || baseOrigin === undefined) return null;
-		let base: URL;
-		try {
-			base = new URL(baseOrigin);
-		} catch {
-			return null;
-		}
-		if (!isAllowedLogoOrigin(base)) return null;
+		if (trimmed.startsWith('//') || base === null) return null;
 		const pathOnly: string = trimmed.split('?', 1)[0] ?? '';
 		if (hasTraversalSegment(pathOnly)) return null;
 		let decodedPath: string;
@@ -89,14 +86,14 @@ export function parseRecipientLogoUrl(value: unknown, baseOrigin?: string): stri
 		} catch {
 			return null;
 		}
-		if (parsed.origin !== base.origin) return null;
+		if (!isSameOrigin(parsed, base)) return null;
 	} else {
 		try {
 			parsed = new URL(trimmed);
 		} catch {
 			return null;
 		}
-		if (!isAllowedLogoOrigin(parsed)) return null;
+		if (!isAllowedLogoTarget(parsed, base)) return null;
 	}
 
 	if (
@@ -144,9 +141,37 @@ export function parseRecipientBrandingPayload(
 	return { ok: true, branding: { name, logoUrl } };
 }
 
-function isAllowedLogoOrigin(url: URL): boolean {
-	if (url.protocol === 'https:') return true;
-	return url.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(url.hostname);
+/** The D6E Auth origin as a URL, or null unless it is `https:` or loopback `http:`. */
+function parseLogoBase(baseOrigin: string | undefined): URL | null {
+	if (baseOrigin === undefined) return null;
+	let base: URL;
+	try {
+		base = new URL(baseOrigin);
+	} catch {
+		return null;
+	}
+	if (base.protocol === 'https:') return base;
+	return base.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(base.hostname) ? base : null;
+}
+
+function isAllowedLogoTarget(url: URL, base: URL | null): boolean {
+	if (base !== null && isSameOrigin(url, base)) return true;
+	if (url.protocol === 'http:') {
+		return (
+			base !== null && LOOPBACK_HOSTNAMES.has(base.hostname) && LOOPBACK_HOSTNAMES.has(url.hostname)
+		);
+	}
+	try {
+		assertWebhookHttpsUrl(url.href);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Compares scheme and host rather than `origin`, which `blob:` URLs inherit. */
+function isSameOrigin(url: URL, base: URL): boolean {
+	return url.protocol === base.protocol && url.host === base.host;
 }
 
 function hasTraversalSegment(path: string): boolean {
