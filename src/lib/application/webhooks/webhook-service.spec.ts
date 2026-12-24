@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import { WebhookApplication, type WebhookDispatchRequest } from './webhook-service';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+	dispatchWebhook,
+	WebhookApplication,
+	type WebhookDispatchRequest
+} from './webhook-service';
 import type {
 	CreateWebhookEndpointCommand,
 	FailWebhookDeliveryCommand,
@@ -16,6 +20,7 @@ import {
 import { AesGcmWebhookSigningSecretSealer } from '$lib/security/webhook-signing-secret';
 import { WEBHOOK_MAX_ATTEMPTS, WEBHOOK_MAX_PAYLOAD_BYTES } from '$lib/security/webhook';
 import { WebhookTargetRejectedError } from '$lib/security/webhook-url';
+import { startRedirectServer } from '$lib/testing/redirect-server';
 
 const ENDPOINT_ID: string = '01900000-0000-7000-8000-000000000401';
 const ACTOR_ID: string = 'user-1';
@@ -597,5 +602,47 @@ describe('WebhookApplication destination allowlist', () => {
 			retryable: false,
 			errorCode: 'ssrf_rejected'
 		});
+	});
+});
+
+describe('dispatchWebhook redirects', () => {
+	afterEach((): void => {
+		vi.unstubAllGlobals();
+	});
+
+	it.each([
+		// The Fetch standard's redirect statuses: refused like an unreachable host.
+		...[301, 302, 303, 307, 308].map((status) => ({
+			status,
+			result: { ok: false, retryable: true, status: null, errorCode: 'network_error' }
+		})),
+		// Other 3xx statuses are ordinary, non-retryable responses.
+		...[300, 304].map((status) => ({
+			status,
+			result: { ok: false, retryable: false, status, errorCode: `http_${status}` }
+		}))
+	])('fails on a $status without contacting its target', async ({ status, result }) => {
+		const server = await startRedirectServer(status);
+		const nodeFetch: typeof fetch = fetch;
+		vi.stubGlobal('fetch', (_url: string, init: RequestInit) => nodeFetch(server.origin, init));
+		try {
+			await expect(
+				dispatchWebhook(
+					{
+						url: 'https://hooks.example.com/signkit',
+						secret: 'skwh1_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+						timestamp: '1789257600',
+						body: '{"eventType":"envelope.completed"}',
+						eventType: 'envelope.completed',
+						endpointId: ENDPOINT_ID,
+						auditEventId: '01900000-0000-7000-8000-000000000501'
+					},
+					async () => ['1.1.1.1']
+				)
+			).resolves.toEqual(result);
+			expect(server.counts).toEqual({ redirected: 1, followed: 0 });
+		} finally {
+			await server.close();
+		}
 	});
 });
