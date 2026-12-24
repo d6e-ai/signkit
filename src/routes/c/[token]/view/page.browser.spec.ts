@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import ReceiptPage from './+page.svelte';
-import type { CompletionReceiptPageState } from './+page.server';
+import type { PageData } from './$types';
 
 const { TOKEN } = vi.hoisted(() => ({
 	TOKEN: 'skca1_' + 'a'.repeat(43)
@@ -22,7 +22,7 @@ vi.mock('$app/state', () => ({
 
 describe('completion receipt page in browser', () => {
 	it('published with a PDF: offers final PDF and evidence downloads as real, keyboard-reachable links', async () => {
-		const data: CompletionReceiptPageState = { state: 'published', pdfAvailable: true };
+		const data: PageData = { state: 'published', pdfAvailable: true, branding: null };
 		const screen = await render(ReceiptPage, { data });
 
 		const pdfLink = screen.getByRole('link', { name: 'Download final PDF' });
@@ -37,7 +37,7 @@ describe('completion receipt page in browser', () => {
 	});
 
 	it('published without a PDF yet: notes the PDF is pending but still offers evidence downloads', async () => {
-		const data: CompletionReceiptPageState = { state: 'published', pdfAvailable: false };
+		const data: PageData = { state: 'published', pdfAvailable: false, branding: null };
 		const screen = await render(ReceiptPage, { data });
 
 		await expect
@@ -52,7 +52,7 @@ describe('completion receipt page in browser', () => {
 	});
 
 	it('invalid: shows one opaque message for an unknown, expired, revoked, or wrong-purpose token', async () => {
-		const data: CompletionReceiptPageState = { state: 'invalid' };
+		const data: PageData = { state: 'invalid', branding: null };
 		const screen = await render(ReceiptPage, { data });
 
 		await expect.element(screen.getByText('This link is not active')).toBeVisible();
@@ -62,9 +62,20 @@ describe('completion receipt page in browser', () => {
 	});
 
 	it('unavailable: reports a transient failure distinct from an invalid link', async () => {
-		const data: CompletionReceiptPageState = { state: 'unavailable' };
+		const data: PageData = { state: 'unavailable', branding: null };
 		const screen = await render(ReceiptPage, { data });
 
 		await expect.element(screen.getByText('This page is temporarily unavailable')).toBeVisible();
+	});
+
+	it('uses OEM brand name in the document title when provided', async () => {
+		const data: PageData = {
+			state: 'published',
+			pdfAvailable: true,
+			branding: { name: 'パートナー電子契約', logoUrl: null }
+		};
+		await render(ReceiptPage, { data });
+
+		expect(document.title).toContain('パートナー電子契約');
 	});
 });

@@ -7,12 +7,16 @@ import {
 } from './hooks.server';
 
 describe('locale exclusions', () => {
-	it.each(['/api', '/api/v1/envelopes', '/.well-known/jwks.json', '/health', '/webhooks/sign'])(
-		'excludes machine path %s',
-		(pathname) => {
-			expect(isLocaleExcludedPath(pathname)).toBe(true);
-		}
-	);
+	it.each([
+		'/api',
+		'/api/v1/envelopes',
+		'/.well-known/jwks.json',
+		'/health',
+		'/webhooks/sign',
+		'/branding/logo'
+	])('excludes machine path %s', (pathname) => {
+		expect(isLocaleExcludedPath(pathname)).toBe(true);
+	});
 
 	it.each(['/', '/en', '/ja/agreements', '/templates'])('localizes human path %s', (pathname) => {
 		expect(isLocaleExcludedPath(pathname)).toBe(false);
@@ -30,6 +34,7 @@ describe('session exclusions', () => {
 		expect(isSessionExcludedPath('/en/sign/01910000-0000-7000-8000-000000000001')).toBe(true);
 		expect(isSessionExcludedPath('/c/skca1_token')).toBe(true);
 		expect(isSessionExcludedPath('/ja/c/skca1_token/view')).toBe(true);
+		expect(isSessionExcludedPath('/branding/logo')).toBe(true);
 		expect(isSessionExcludedPath('/api/v1/envelopes')).toBe(false);
 		expect(isSessionExcludedPath('/signature')).toBe(false);
 	});

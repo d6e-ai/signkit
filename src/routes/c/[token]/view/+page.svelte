@@ -21,7 +21,7 @@
 </script>
 
 <svelte:head>
-	<title>{m.completion_receipt_title()} — {m.app_name()}</title>
+	<title>{m.completion_receipt_title()} — {data.branding?.name ?? m.app_name()}</title>
 </svelte:head>
 
 <div class="flex min-h-[60vh] items-center">
