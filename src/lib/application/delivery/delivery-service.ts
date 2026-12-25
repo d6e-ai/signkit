@@ -1,4 +1,4 @@
-import type { EnvelopeStatus, RecipientStatus } from '$lib/domain/envelope';
+import type { EnvelopeStatus } from '$lib/domain/envelope';
 import {
 	boundInvitationClaimLimit,
 	MAX_INVITATION_CLAIM_BATCH,
@@ -32,7 +32,6 @@ export const INVITATION_RETRY_MAX_DELAY_MS: number = 6 * 60 * 60 * 1000;
 export const MAX_INVITATION_DELIVERY_ATTEMPTS: number = 10;
 const INVITATION_DELIVERY_CONCURRENCY: number = 5;
 const ACTIVE_ENVELOPE_STATUSES = new Set<EnvelopeStatus>(['sent', 'in_progress']);
-const ACTIVE_RECIPIENT_STATUSES = new Set<RecipientStatus>(['pending']);
 
 export interface InvitationSenderConfig {
 	fromEmail: string;
@@ -276,7 +275,7 @@ export class InvitationDeliveryService {
 		if (!ACTIVE_ENVELOPE_STATUSES.has(claim.envelopeStatus)) {
 			return 'envelope_not_active';
 		}
-		if (!ACTIVE_RECIPIENT_STATUSES.has(claim.recipientStatus)) {
+		if (!needsInvitationMail(claim)) {
 			return 'recipient_not_active';
 		}
 		if (!isValidMailbox(claim.recipientEmail)) return 'recipient_email_invalid';
@@ -389,6 +388,13 @@ function invitationMessage(
 		html: copy.html,
 		deliveryKey: `signkit-invitation-v1:${claim.deliveryId}`
 	};
+}
+
+function needsInvitationMail(claim: ClaimedInvitationDelivery): boolean {
+	return (
+		claim.recipientStatus === 'pending' ||
+		(claim.recipientStatus === 'viewed' && claim.linkReplacedAfterOpening)
+	);
 }
 
 function sealContext(claim: ClaimedInvitationDelivery): CapabilitySealContext {

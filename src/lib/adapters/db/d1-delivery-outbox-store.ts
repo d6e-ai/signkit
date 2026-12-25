@@ -17,6 +17,15 @@ import type {
 
 const MAX_INVITATION_TERMINAL_CLEANUP_BATCH: number = 100;
 
+const LINK_REPLACED_AFTER_OPENING: string = `EXISTS (
+	SELECT 1 FROM recipient_viewed_command viewed
+	WHERE viewed.recipient_id = recipient.id
+		AND viewed.capability_hash <> delivery.capability_hash
+)`;
+
+const RECIPIENT_NEEDS_MAIL: string = `(recipient.status = 'pending'
+	OR (recipient.status = 'viewed' AND ${LINK_REPLACED_AFTER_OPENING}))`;
+
 const CLAIM_CANDIDATE_COLUMNS: string = `delivery.id AS delivery_id,
 	delivery.envelope_id AS envelope_id,
 	delivery.recipient_id AS recipient_id,
@@ -32,6 +41,7 @@ const CLAIM_CANDIDATE_COLUMNS: string = `delivery.id AS delivery_id,
 	recipient.name AS recipient_name,
 	recipient.locale AS recipient_locale,
 	recipient.status AS recipient_status,
+	${LINK_REPLACED_AFTER_OPENING} AS link_replaced_after_opening,
 	recipient.capability_expires_at AS recipient_capability_expires_at,
 	recipient.capability_revoked_at AS recipient_capability_revoked_at,
 	envelope.title AS envelope_title,
@@ -49,7 +59,7 @@ const CLAIM_CANDIDATE_JOIN: string = `FROM delivery_outbox delivery
 			OR (delivery.status = 'processing' AND delivery.locked_at < ?)
 		)
 		AND envelope.status IN ('sent', 'in_progress')
-		AND recipient.status = 'pending'
+		AND ${RECIPIENT_NEEDS_MAIL}
 		AND recipient.role IN ('signer', 'approver', 'viewer')
 		AND recipient.capability_revoked_at IS NULL
 		AND recipient.capability_expires_at IS NOT NULL
@@ -85,7 +95,7 @@ const D1_TERMINAL_CLEANUP_QUERY: string = `WITH terminal_candidates(rowid) AS (
 		)
 		AND NOT (
 			envelope.status IN ('sent', 'in_progress')
-			AND recipient.status = 'pending'
+			AND ${RECIPIENT_NEEDS_MAIL}
 			AND recipient.role IN ('signer', 'approver', 'viewer')
 			AND recipient.capability_revoked_at IS NULL
 			AND recipient.capability_hash = delivery.capability_hash
@@ -124,6 +134,7 @@ interface ClaimCandidateRow {
 	recipient_name: string;
 	recipient_locale: RecipientLocale;
 	recipient_status: RecipientStatus;
+	link_replaced_after_opening: number;
 	recipient_capability_expires_at: string | null;
 	recipient_capability_revoked_at: string | null;
 	envelope_title: string;
@@ -324,6 +335,7 @@ function toClaimedDelivery(row: ClaimCandidateRow): ClaimedInvitationDelivery {
 		recipientName: row.recipient_name,
 		recipientLocale: row.recipient_locale,
 		recipientStatus: row.recipient_status,
+		linkReplacedAfterOpening: row.link_replaced_after_opening === 1,
 		envelopeTitle: row.envelope_title,
 		envelopeStatus: row.envelope_status,
 		capabilityHash: row.capability_hash,
