@@ -6,8 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With PostgreSQL, envelopes whose signing links have all lapsed are moved to `expired` again. The expiry drain (`POST /api/v1/system/envelopes/expiry-drain`) failed with an SQL error and answered 503 whenever an envelope was due, so none expired. Envelopes already overdue expire on the next runs after the upgrade, 25 per run; D1 servers were not affected ([#357](https://github.com/d6e-ai/signkit/pull/357)).
+
+## [1.3.0] - 2026-12-25
+
+SignKit 1.3.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
 ### Added
 
+- Signers can stamp a signature or initials field with a round Japanese seal (hanko) from the new "Stamp" tab of the signing dialog: either one drawn from an editable name, or an uploaded PNG, JPEG, or WebP image of up to 5 MB whose white background can be made transparent. The image is resized in the browser and stored as the same bounded signature image a drawn signature uses, so the API, the audit record, and the executed PDF are unchanged ([#353](https://github.com/d6e-ai/signkit/pull/353)).
 - `GET /api/v1/envelopes/{envelopeId}/deliveries` now returns `retryable`, which says whether an email that was not delivered is tried again, and the OpenAPI document describes the whole response, including what `errorCode` means. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
 
 ### Changed
@@ -19,7 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Cloudflare Workers, a slow or unanswered read of the branding cache can no longer hold up recipient pages (`/s`, `/sign`, `/c`) or `/branding/logo` indefinitely. Each read now ends after 500 ms and counts as a cache miss: the server asks D6E Auth instead and, if that fails too, reuses the branding it still has in memory or shows SignKit's own name. This is a precaution; brand names, logos, and cache lifetimes are unchanged. See [recipient-page branding](docs/architecture/recipient-branding.md#caching-and-failure-fallback) ([#350](https://github.com/d6e-ai/signkit/pull/350)).
 - Reissuing the link of a recipient who had already opened the request now sends them the new link. The old link stopped working as intended, but the invitation email with the replacement was never sent, on both D1 and PostgreSQL, so the recipient could not finish signing. No migration. Replacements that an earlier version refused are not sent after the upgrade: reissue the link again for those recipients. See [recipient capability reissue](docs/architecture/recipient-capability-reissue.md) ([#355](https://github.com/d6e-ai/signkit/pull/355)).
-- With PostgreSQL, envelopes whose signing links have all lapsed are moved to `expired` again. The expiry drain (`POST /api/v1/system/envelopes/expiry-drain`) failed with an SQL error and answered 503 whenever an envelope was due, so none expired. Envelopes already overdue expire on the next runs after the upgrade, 25 per run; D1 servers were not affected ([#357](https://github.com/d6e-ai/signkit/pull/357)).
+
+### Security
+
+- No change to authentication or authorization. A reissued link is emailed only while its recipient can still act on it, and earlier links stay revoked. Uploaded seal images are re-encoded in the browser, and the server still validates every signature image. The residual risks listed for 1.0.0 still apply.
 
 ## [1.2.0] - 2026-12-25
 
