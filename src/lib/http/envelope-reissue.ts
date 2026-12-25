@@ -6,8 +6,10 @@ import type {
 	ReissueRecipientCapabilityResult
 } from '$lib/application/signing/recipient-capability-reissue';
 import type { EnvelopeRequestActor } from '$lib/application/envelopes/model';
+import type { InvitationDeliveryServiceResolver } from './delivery-drain';
 import { authorizeInstanceRequest, type AuthorizedInstanceActor } from './instance-authorization';
 import { signkitIdentifierSchema } from './identifier-schema';
+import { scheduleImmediateInvitationDeliveryDrain } from './immediate-delivery-drain';
 import { problemResponse, type ProblemValidationError } from './problem';
 
 const MAX_BODY_BYTES: number = 4 * 1024;
@@ -40,7 +42,8 @@ export type EnvelopeReissueApplicationResolver = (
 type JsonBodyResult = { ok: true; value: unknown } | { ok: false; reason: 'invalid' | 'too_large' };
 
 export function createEnvelopeReissueHandler(
-	resolveApplication: EnvelopeReissueApplicationResolver
+	resolveApplication: EnvelopeReissueApplicationResolver,
+	resolveDeliveryService: InvitationDeliveryServiceResolver | null = null
 ): RequestHandler {
 	return async ({ locals, params, platform, request, url }): Promise<Response> => {
 		const authorized: AuthorizedInstanceActor | Response = authorizeInstanceRequest(
@@ -125,6 +128,9 @@ export function createEnvelopeReissueHandler(
 
 		try {
 			const result: ReissueRecipientCapabilityResult = await application.reissue(actor, input);
+			if (result.outcome === 'published' && resolveDeliveryService !== null) {
+				scheduleImmediateInvitationDeliveryDrain(platform, resolveDeliveryService);
+			}
 			return reissueResponse(result, url.pathname);
 		} catch (error: unknown) {
 			console.error(

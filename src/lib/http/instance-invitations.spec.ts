@@ -26,10 +26,12 @@ import {
 	type ConsoleInvitationNoteOutcome,
 	type ConsoleInvitationNotesPort
 } from '$lib/server/console-invitation-notes';
+import type { InstanceInvitationDeliveryService } from '$lib/application/instance-invitations/instance-invitation-delivery-service';
 import {
 	identityOnlyLocals,
 	unavailableIdentityLocalsWithPrincipal
 } from './http-handler-test-support';
+import { IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT } from './immediate-delivery-drain';
 import {
 	createInstanceInvitationHttpHandlers,
 	type InstanceInvitationApplicationResolver
@@ -1019,6 +1021,99 @@ describe('instance invitation HTTP handlers', () => {
 				createEvent()
 			);
 			expect(response.status).toBe(201);
+		});
+
+		it('schedules an immediate bounded delivery drain via waitUntil when a newly created invitation is not settled by console note', async () => {
+			const app = application();
+			const port = notes('failed');
+			const deliverPending = vi.fn(async () => ({
+				claimed: 1,
+				delivered: 1,
+				retryableFailed: 0,
+				permanentlyFailed: 0,
+				integrityFailed: 0,
+				stale: 0,
+				outcomes: []
+			}));
+			const resolveDelivery = vi.fn(
+				async () => ({ deliverPending }) as unknown as InstanceInvitationDeliveryService
+			);
+			const waitUntil = vi.fn();
+			const requestEvent: RequestEvent = createEvent();
+			const platform = { context: { waitUntil } } as unknown as App.Platform;
+			(requestEvent as { platform?: Readonly<App.Platform> }).platform = platform;
+
+			const response = await invoke(
+				createInstanceInvitationHttpHandlers(() => app, null, port, resolveDelivery).create,
+				requestEvent
+			);
+
+			expect(response.status).toBe(201);
+			expect(app.settleDelivery).toHaveBeenCalledWith(INVITATION_ID, 'self');
+			expect(waitUntil).toHaveBeenCalledTimes(1);
+			await waitUntil.mock.calls[0][0];
+			expect(resolveDelivery).toHaveBeenCalledWith({ platform });
+			expect(deliverPending).toHaveBeenCalledWith(IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT);
+		});
+
+		it('does not schedule immediate delivery drain when console note already delivered synchronously or on replay', async () => {
+			for (const [outcome, noteOutcome] of [
+				['created', 'sent'],
+				['created', 'withdrawn'],
+				['replayed', 'failed']
+			] as const) {
+				const app = application();
+				if (outcome === 'replayed') {
+					(app.create as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+						outcome: 'replayed',
+						invitation,
+						replayed: true
+					} satisfies CreateInstanceInvitationResult);
+				}
+				const resolveDelivery = vi.fn(async () => null);
+				const waitUntil = vi.fn();
+				const requestEvent: RequestEvent = createEvent();
+				(requestEvent as { platform?: unknown }).platform = { context: { waitUntil } };
+
+				await invoke(
+					createInstanceInvitationHttpHandlers(() => app, null, notes(noteOutcome), resolveDelivery)
+						.create,
+					requestEvent
+				);
+
+				expect(waitUntil).not.toHaveBeenCalled();
+				expect(resolveDelivery).not.toHaveBeenCalled();
+			}
+		});
+
+		it('swallows immediate delivery drain errors without affecting the 201 create response', async () => {
+			const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+			const app = application();
+			const waitUntil = vi.fn();
+			const requestEvent: RequestEvent = createEvent();
+			(requestEvent as { platform?: unknown }).platform = { context: { waitUntil } };
+			const resolveDelivery = vi.fn(
+				async () =>
+					({
+						deliverPending: async () => {
+							throw new Error('drain secret=d6es_secret');
+						}
+					}) as unknown as InstanceInvitationDeliveryService
+			);
+
+			try {
+				const response = await invoke(
+					createInstanceInvitationHttpHandlers(() => app, null, notes('failed'), resolveDelivery)
+						.create,
+					requestEvent
+				);
+				expect(response.status).toBe(201);
+				expect(waitUntil).toHaveBeenCalledTimes(1);
+				await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+				expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('d6es_secret');
+			} finally {
+				errorSpy.mockRestore();
+			}
 		});
 
 		it('withdraws the note after a revoke, including an exact replay', async () => {

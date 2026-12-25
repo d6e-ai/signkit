@@ -148,9 +148,9 @@ same public envelope projection.
 
 Operators read invitation progress through active-instance-member or scoped API-key authorization on
 `GET /api/v1/envelopes/{envelopeId}/deliveries`. The response contains the envelope state plus
-recipient ID, role, routing order, delivery state, attempts, timestamps, and a sanitized machine
-error code; it omits recipient email/name, capability material, sealing metadata, provider
-credentials, provider response bodies, and internal outbox IDs.
+recipient ID, role, routing order, delivery state, retryability, attempts, timestamps, and a
+sanitized machine error code; it omits recipient email/name, capability material, sealing metadata,
+provider credentials, provider response bodies, and internal outbox IDs.
 
 `POST /api/v1/envelopes/{envelopeId}/fields` places signing fields while an envelope is `ready`,
 before it is sent. It is an idempotent, whole-set replace: the body carries the expected Git

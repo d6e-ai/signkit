@@ -136,5 +136,42 @@ describe('GET /api/v1/openapi.json', () => {
 		).schemas.Envelope;
 		expect(envelopeSchema.additionalProperties).toBe(false);
 		expect(envelopeSchema.properties).not.toHaveProperty('repositoryArchiveKey');
+
+		const deliveryItemSchema = (
+			document.components as {
+				schemas: {
+					EnvelopeDeliveryItem: {
+						required: string[];
+						additionalProperties: boolean;
+						properties: Record<string, unknown>;
+					};
+					EnvelopeDeliveriesResponse: { additionalProperties: boolean };
+				};
+			}
+		).schemas.EnvelopeDeliveryItem;
+		expect(deliveryItemSchema.additionalProperties).toBe(false);
+		expect(deliveryItemSchema.required).toEqual(
+			expect.arrayContaining([
+				'recipientId',
+				'recipientRole',
+				'routingOrder',
+				'status',
+				'retryable',
+				'attempts',
+				'availableAt',
+				'deliveredAt',
+				'updatedAt',
+				'errorCode'
+			])
+		);
+		expect(deliveryItemSchema.properties).not.toHaveProperty('lastError');
+		expect(deliveryItemSchema.properties).not.toHaveProperty('deliveryId');
+		expect(
+			(
+				document.components as {
+					schemas: { EnvelopeDeliveriesResponse: { additionalProperties: boolean } };
+				}
+			).schemas.EnvelopeDeliveriesResponse.additionalProperties
+		).toBe(false);
 	});
 });

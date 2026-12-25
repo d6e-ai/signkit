@@ -42,10 +42,12 @@ import {
 	type JsonBodyResult
 } from './bounded-json-body';
 import { authorizeIdentityRequest, type AuthorizedIdentityActor } from './identity-authorization';
+import { scheduleImmediateInstanceInvitationDeliveryDrain } from './immediate-delivery-drain';
 import {
 	enrichInvitationDisplays,
 	type InstanceDisplayApplicationResolver
 } from './instance-display-enrichment';
+import type { InstanceInvitationDeliveryServiceResolver } from './instance-invitation-delivery-drain';
 import { problemResponse, type ProblemValidationError } from './problem';
 
 const MAX_CREATE_BODY_BYTES: number = 4 * 1024;
@@ -401,7 +403,8 @@ async function settleHeldDelivery(
 export function createInstanceInvitationHttpHandlers(
 	resolveApplication: InstanceInvitationApplicationResolver,
 	resolveDisplay: InstanceDisplayApplicationResolver | null = null,
-	consoleNotes: ConsoleInvitationNotesPort = consoleInvitationNotes
+	consoleNotes: ConsoleInvitationNotesPort = consoleInvitationNotes,
+	resolveDeliveryService: InstanceInvitationDeliveryServiceResolver | null = null
 ): InstanceInvitationHttpHandlers {
 	const create: RequestHandler = async ({ locals, platform, request, url }): Promise<Response> => {
 		const authorized: AuthorizedIdentityActor | Response = authorizeIdentityRequest(
@@ -483,11 +486,19 @@ export function createInstanceInvitationHttpHandlers(
 						{ platform }
 					)
 					.catch((): ConsoleInvitationNoteOutcome => 'failed');
+				const deliveredByConsole: boolean = noted === 'sent' || noted === 'withdrawn';
 				await settleHeldDelivery(
 					application,
 					invitation.id,
-					noted === 'sent' || noted === 'withdrawn' ? 'console' : 'self'
+					deliveredByConsole ? 'console' : 'self'
 				);
+				if (
+					result.outcome === 'created' &&
+					!deliveredByConsole &&
+					resolveDeliveryService !== null
+				) {
+					scheduleImmediateInstanceInvitationDeliveryDrain(platform, resolveDeliveryService);
+				}
 			}
 			return createResponse(result, url.pathname);
 		} catch (error: unknown) {

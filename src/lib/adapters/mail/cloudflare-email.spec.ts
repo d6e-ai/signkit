@@ -94,6 +94,7 @@ describe('Cloudflare email adapters', () => {
 
 	it.each([
 		['E_UNKNOWN', true],
+		['E_QUOTA_EXCEEDED', true],
 		['E_SENDER_NOT_VERIFIED', true],
 		['E_SENDER_DOMAIN_NOT_AVAILABLE', true],
 		['E_RECIPIENT_NOT_ALLOWED', true],
@@ -112,6 +113,25 @@ describe('Cloudflare email adapters', () => {
 			});
 		}
 	);
+
+	it('classifies Cloudflare over_quota and quota-exceeded binding errors safely without retaining provider messages', async () => {
+		const cases: unknown[] = [
+			{ over_quota: true, message: 'token=secret recipient@example.com' },
+			new Error('Daily quota exceeded for recipient@example.com'),
+			new Error('over_quota: true (200/day)')
+		];
+		for (const thrown of cases) {
+			const sender = new CloudflareBindingMailSender({
+				send: async (): Promise<EmailSendResult> => {
+					throw thrown;
+				}
+			} as SendEmail);
+			const failure: unknown = await sender.send(message).catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(MailDeliveryError);
+			expect(failure).toMatchObject({ code: 'e_quota_exceeded', retryable: true });
+			expect(String(failure)).not.toMatch(/secret|recipient@example|200\/day/);
+		}
+	});
 
 	it('uses REST address fields and returns a stable non-secret receipt', async () => {
 		const fetchFn = vi.fn<typeof fetch>(async () =>
@@ -205,6 +225,22 @@ describe('Cloudflare email adapters', () => {
 		const failure: unknown = await sender.send(message).catch((error: unknown) => error);
 		expect(failure).toMatchObject({ code, retryable });
 		expect(String(failure)).not.toContain('provider details');
+	});
+
+	it('classifies REST over_quota error responses as retryable e_quota_exceeded without leaking provider text', async () => {
+		const sender = new CloudflareRestMailSender(
+			'a'.repeat(32),
+			'api-secret',
+			async (): Promise<Response> =>
+				Response.json(
+					{ success: false, over_quota: true, errors: [{ message: 'secret detail' }] },
+					{ status: 429 }
+				)
+		);
+		const failure: unknown = await sender.send(message).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(MailDeliveryError);
+		expect(failure).toMatchObject({ code: 'e_quota_exceeded', retryable: true });
+		expect(String(failure)).not.toContain('secret detail');
 	});
 
 	it('treats a permanent bounce as non-retryable', async () => {

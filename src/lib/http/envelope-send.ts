@@ -7,7 +7,9 @@ import type {
 } from '$lib/application/envelopes/send';
 import type { EnvelopeRequestActor } from '$lib/application/envelopes/model';
 import { authorizeScopedInstanceRequest, type AuthorizedApiActor } from './api-key-authorization';
+import type { InvitationDeliveryServiceResolver } from './delivery-drain';
 import { signkitIdentifierSchema } from './identifier-schema';
+import { scheduleImmediateInvitationDeliveryDrain } from './immediate-delivery-drain';
 import { problemResponse, type ProblemValidationError } from './problem';
 
 const MAX_BODY_BYTES: number = 16 * 1024;
@@ -34,7 +36,8 @@ export type EnvelopeSendApplicationResolver = (
 type JsonBodyResult = { ok: true; value: unknown } | { ok: false; reason: 'invalid' | 'too_large' };
 
 export function createEnvelopeSendHandler(
-	resolveApplication: EnvelopeSendApplicationResolver
+	resolveApplication: EnvelopeSendApplicationResolver,
+	resolveDeliveryService: InvitationDeliveryServiceResolver | null = null
 ): RequestHandler {
 	return async ({ locals, params, platform, request, url }): Promise<Response> => {
 		const authorized: AuthorizedApiActor | Response = authorizeScopedInstanceRequest(
@@ -122,7 +125,15 @@ export function createEnvelopeSendHandler(
 			expectedReadyAuditEventId: parsed.data.expectedReadyAuditEventId
 		};
 		try {
-			return sendResponse(await application.send(actor, envelopeId.data, input), url.pathname);
+			const result: SendEnvelopeResult = await application.send(actor, envelopeId.data, input);
+			if (
+				result.outcome === 'published' &&
+				result.result.queuedDeliveryCount > 0 &&
+				resolveDeliveryService !== null
+			) {
+				scheduleImmediateInvitationDeliveryDrain(platform, resolveDeliveryService);
+			}
+			return sendResponse(result, url.pathname);
 		} catch (error: unknown) {
 			console.error(
 				JSON.stringify({ event: 'envelope_send_failed', message: errorMessage(error) })
