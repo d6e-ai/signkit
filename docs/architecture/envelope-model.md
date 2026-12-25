@@ -134,12 +134,13 @@ acceptance can cause a later duplicate, so mail content and downstream integrati
 it.
 
 A committed send or reissue also starts one drain at once, without delaying its response
-(`waitUntil` on Workers, detached in process on Node), so the first emails do not wait for the
+(`waitUntil` on Workers, detached in process on Node), so its emails normally do not wait for the
 schedule; a server invitation whose note to D6E Auth failed is retried the same way. This drain uses
-the same claims and leases but takes at most five rows, no more than are sent concurrently: Workers
-cancel such work 30 seconds after the response, and one slow provider call can use most of that.
-Everything else that is due is sent by the scheduled drain, which also reclaims rows left by a
-cancelled immediate drain once their lease has expired.
+the same claims and leases, oldest due rows first whichever envelope they belong to, but takes at
+most five, no more than are sent concurrently: Workers cancel such work 30 seconds after the
+response, and one slow provider can use most of that. Everything else that is due is sent by the
+scheduled drain, which also reclaims rows left by a cancelled immediate drain once their lease has
+expired.
 
 ## Operator reads and fields
 

@@ -8,11 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `GET /api/v1/envelopes/{envelopeId}/deliveries` now says why an email was not delivered: `errorCode` names the latest failure or the reason the delivery was called off, and `retryable` says whether it is tried again. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+- `GET /api/v1/envelopes/{envelopeId}/deliveries` now returns `retryable`, which says whether an email that was not delivered is tried again, and the OpenAPI document describes the whole response, including what `errorCode` means. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
 
 ### Changed
 
-- Sending an envelope or reissuing a link now emails up to five recipients right away instead of waiting for the next scheduled run, which still sends the rest and every retry. A server invitation that D6E Auth could not take is retried right away in the same way ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+- Sending an envelope or reissuing a link now starts sending right away instead of waiting for the next scheduled run: up to five of the emails that are due, oldest first. The scheduled run still sends the rest and every retry. A server invitation that D6E Auth could not take is retried right away in the same way. Failures are logged like those of the scheduled run, so existing alerts cover them (see [maintenance monitoring](docs/operations/maintenance-monitoring.md#what-gets-logged-and-when)) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
 - On Cloudflare Workers, reaching the daily email limit is now recorded as `e_quota_exceeded` instead of `e_daily_limit_exceeded`. It is retried as before ([#354](https://github.com/d6e-ai/signkit/pull/354)).
 
 ### Fixed

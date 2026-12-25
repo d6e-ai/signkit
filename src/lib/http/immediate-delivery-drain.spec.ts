@@ -123,6 +123,72 @@ describe('scheduleImmediateInvitationDeliveryDrain', () => {
 		expect(logged).toContain('RangeError');
 		expect(logged).not.toMatch(/d6es_top_secret|recipient@example\.com|skr1_secret|provider body/);
 	});
+
+	it('reports a batch with failed deliveries to the maintenance alert without per-item details', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const waitUntil = vi.fn();
+		scheduleImmediateInvitationDeliveryDrain(
+			{ context: { waitUntil } } as unknown as App.Platform,
+			async () =>
+				({
+					deliverPendingInvitations: async () => ({
+						claimed: 3,
+						delivered: 1,
+						retryableFailed: 1,
+						permanentlyFailed: 1,
+						integrityFailed: 0,
+						stale: 0,
+						outcomes: [
+							{ deliveryId: 'private-delivery', state: 'failed', code: 'recipient_rejected' }
+						]
+					})
+				}) as unknown as InvitationDeliveryService
+		);
+		await waitUntil.mock.calls[0][0];
+
+		expect(errorSpy).toHaveBeenCalledOnce();
+		expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+			event: 'scheduled_maintenance_batch_failed',
+			job: 'immediate delivery drain',
+			durationMs: expect.any(Number),
+			claimed: 3,
+			delivered: 1,
+			retryableFailed: 1,
+			permanentlyFailed: 1,
+			integrityFailed: 0,
+			stale: 0
+		});
+	});
+
+	it('reports a healthy batch without raising the alert', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		const waitUntil = vi.fn();
+		scheduleImmediateInvitationDeliveryDrain(
+			{ context: { waitUntil } } as unknown as App.Platform,
+			async () =>
+				({
+					deliverPendingInvitations: async () => ({
+						claimed: 1,
+						delivered: 1,
+						retryableFailed: 0,
+						permanentlyFailed: 0,
+						integrityFailed: 0,
+						stale: 0,
+						outcomes: []
+					})
+				}) as unknown as InvitationDeliveryService
+		);
+		await waitUntil.mock.calls[0][0];
+
+		expect(errorSpy).not.toHaveBeenCalled();
+		expect(logSpy).toHaveBeenCalledOnce();
+		expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({
+			event: 'scheduled_maintenance_batch_completed',
+			job: 'immediate delivery drain',
+			delivered: 1
+		});
+	});
 });
 
 describe('scheduleImmediateInstanceInvitationDeliveryDrain', () => {
@@ -163,6 +229,37 @@ describe('scheduleImmediateInstanceInvitationDeliveryDrain', () => {
 		release();
 		await waitUntil.mock.calls[0][0];
 		expect(started).toBe(claimed);
+	});
+
+	it('reports a batch with failed invitations to the maintenance alert', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const waitUntil = vi.fn();
+		scheduleImmediateInstanceInvitationDeliveryDrain(
+			{ context: { waitUntil } } as unknown as App.Platform,
+			async () =>
+				({
+					deliverPending: async () => ({
+						claimed: 1,
+						delivered: 0,
+						retryableFailed: 0,
+						permanentlyFailed: 1,
+						stale: 0
+					})
+				}) as unknown as InstanceInvitationDeliveryService
+		);
+		await waitUntil.mock.calls[0][0];
+
+		expect(errorSpy).toHaveBeenCalledOnce();
+		expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+			event: 'scheduled_maintenance_batch_failed',
+			job: 'immediate instance invitation delivery drain',
+			durationMs: expect.any(Number),
+			claimed: 1,
+			delivered: 0,
+			retryableFailed: 0,
+			permanentlyFailed: 1,
+			stale: 0
+		});
 	});
 
 	it('drains a bounded batch via waitUntil and swallows errors without leaking messages', async () => {

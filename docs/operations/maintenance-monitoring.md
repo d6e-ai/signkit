@@ -41,6 +41,12 @@ of the body; if that body is missing, malformed, or over the size bound, it logs
 rather than staying silent — an unreadable batch result is itself an operational
 signal.
 
+The immediate drain that a send, a reissue, or a server invitation starts has no
+HTTP response of its own, but it logs its batch the same way, under the `job` names
+`immediate delivery drain` and `immediate instance invitation delivery drain`. A
+delivery refused for good on its first attempt is normally reported there: it is
+never retried, so no scheduled run sees it again.
+
 All of the above, and every drain/sweep route's own resolution/processing-failure
 log (`*_drain_failed`, `*_drain_resolution_failed`, and so on), only ever include
 an `event` name and either a bounded count summary or `message: error.name`. Raw

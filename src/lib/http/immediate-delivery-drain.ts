@@ -1,15 +1,18 @@
 import type { InvitationDeliveryServiceResolver } from './delivery-drain';
 import type { InstanceInvitationDeliveryServiceResolver } from './instance-invitation-delivery-drain';
-import { logMaintenanceOperationError } from '$lib/observability/maintenance-telemetry';
+import {
+	logMaintenanceOperationError,
+	observeMaintenanceBatchResult
+} from '$lib/observability/maintenance-telemetry';
 
 /**
  * Rows one immediate post-command drain may claim. Workers cancel `waitUntil`
- * work 30 seconds after the response, and one slow provider call can use most
- * of that (the Cloudflare REST call alone may take 20), so there is time for a
- * single round of concurrent sends. This must not exceed the concurrency of
- * the delivery services: a row claimed for a second round could be cut off
- * mid-send and, once its lease expired, be sent twice. Rows left unclaimed
- * stay due for the scheduled cron.
+ * work 30 seconds after the response, and one slow provider can use most of
+ * that (an SMTP connection alone may take 20), so there is time for a single
+ * round of concurrent sends. This must not exceed the concurrency of the
+ * delivery services: a row claimed for a second round could be cut off mid-send
+ * and, once its lease expired, be sent twice. Rows left unclaimed stay due for
+ * the scheduled cron.
  */
 export const IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT: number = 5;
 
@@ -50,8 +53,10 @@ export function scheduleImmediateInvitationDeliveryDrain(
 			return;
 		}
 		if (service === null) return;
+		const startedAt: number = Date.now();
 		try {
-			await service.deliverPendingInvitations(batchLimit);
+			const result = await service.deliverPendingInvitations(batchLimit);
+			observeMaintenanceBatchResult('immediate delivery drain', result, Date.now() - startedAt);
 		} catch (error: unknown) {
 			logMaintenanceOperationError('immediate_delivery_drain_failed', error);
 		}
@@ -72,8 +77,14 @@ export function scheduleImmediateInstanceInvitationDeliveryDrain(
 			return;
 		}
 		if (service === null) return;
+		const startedAt: number = Date.now();
 		try {
-			await service.deliverPending(batchLimit);
+			const result = await service.deliverPending(batchLimit);
+			observeMaintenanceBatchResult(
+				'immediate instance invitation delivery drain',
+				result,
+				Date.now() - startedAt
+			);
 		} catch (error: unknown) {
 			logMaintenanceOperationError('immediate_instance_invitation_drain_failed', error);
 		}
