@@ -50,8 +50,10 @@ export function whitenPhotographedPaper(
 		if (rgba[index] < 250) return false;
 	}
 	const grid: TileGrid = readTiles(rgba, width, height);
-	const paper: Set<number> = withoutEnclosedInk(largestPaperArea(grid), grid);
-	if ([...paper].every((tile: number): boolean => !isEdge(tile, grid) || grid.hasWhite[tile])) {
+	const area: Set<number> = largestPaperArea(grid);
+	const rim: Set<number> = paperRim(area, grid);
+	const paper: Set<number> = withoutEnclosedInk(area, rim, grid);
+	if ([...paper].every((tile: number): boolean => !rim.has(tile) || grid.hasWhite[tile])) {
 		return false;
 	}
 	continuePaperUnderInk(paper, grid);
@@ -120,6 +122,10 @@ function neighbours(tile: number, { columns, rows }: TileGrid): number[] {
 	];
 }
 
+function tileLight(tile: number, { colors }: TileGrid): number {
+	return colors[tile * 3] + colors[tile * 3 + 1] + colors[tile * 3 + 2];
+}
+
 /** Finds the largest group of paper-like tiles that differ from each other only by light. */
 function largestPaperArea(grid: TileGrid): Set<number> {
 	const { colors, hasWhite } = grid;
@@ -157,17 +163,39 @@ function largestPaperArea(grid: TileGrid): Set<number> {
 }
 
 /**
- * Leaves out tiles that are darker than the paper all around them. Pale black
- * ink has the tint of shadow, but shadow falls in from the edge of a picture
- * and a solid patch of ink does not.
+ * Finds the tiles where the paper ends: at the edge of the picture or, for a
+ * sheet that lies within it, at the darker desk around it. There are none when
+ * the surroundings are lighter, because the area is then ink on lighter paper.
  */
-function withoutEnclosedInk(area: Set<number>, grid: TileGrid): Set<number> {
-	const { colors, hasWhite } = grid;
-	const light = (tile: number): number =>
-		colors[tile * 3] + colors[tile * 3 + 1] + colors[tile * 3 + 2];
-	// The lightest tile that the darkest way out to the edge has to cross.
-	const crossing: number[] = hasWhite.map((_, tile: number): number =>
-		area.has(tile) && isEdge(tile, grid) ? light(tile) : Infinity
+function paperRim(area: ReadonlySet<number>, grid: TileGrid): Set<number> {
+	const edge: number[] = [...grid.hasWhite.keys()].filter((tile) => isEdge(tile, grid));
+	const rim: Set<number> = new Set(edge.filter((tile: number): boolean => area.has(tile)));
+	if (rim.size > 0) return rim;
+	const surroundings: Set<number> = new Set(edge);
+	for (const tile of surroundings) {
+		for (const next of neighbours(tile, grid)) {
+			if (!area.has(next)) surroundings.add(next);
+			else if (tileLight(tile, grid) < tileLight(next, grid)) rim.add(next);
+			else return new Set();
+		}
+	}
+	return rim;
+}
+
+/**
+ * Leaves out tiles that are darker than the paper all around them. Pale black
+ * ink has the tint of shadow, but shadow falls in from the rim of the paper and
+ * a solid patch of ink does not.
+ */
+function withoutEnclosedInk(
+	area: ReadonlySet<number>,
+	rim: ReadonlySet<number>,
+	grid: TileGrid
+): Set<number> {
+	const light = (tile: number): number => tileLight(tile, grid);
+	// The lightest tile that the darkest way out to the rim has to cross.
+	const crossing: number[] = grid.hasWhite.map((_, tile: number): number =>
+		rim.has(tile) ? light(tile) : Infinity
 	);
 	let settled: boolean = false;
 	while (!settled) {

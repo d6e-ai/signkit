@@ -14,6 +14,8 @@ interface Picture {
 	/** Share of the light that reaches the pixel, by its position from 0 to 1. */
 	readonly light?: (x: number, y: number) => number;
 	readonly noise?: number;
+	/** Colour of what lies around a sheet that covers only the middle of the picture. */
+	readonly surroundings?: Color;
 }
 
 const SIZE: number = 128;
@@ -21,6 +23,7 @@ const VERMILION: Color = [191, 42, 32];
 const BLACK: Color = [35, 33, 36];
 const BLUE: Color = [40, 60, 150];
 const GREY: Color = [200, 199, 196];
+const DESK: Color = [120, 82, 50];
 
 const ring = (x: number, y: number): boolean => Math.abs(Math.hypot(x, y) - 0.36) < 0.025;
 const roundSeal = (x: number, y: number): boolean =>
@@ -28,6 +31,9 @@ const roundSeal = (x: number, y: number): boolean =>
 	(Math.abs(x) < 0.03 && Math.abs(y) < 0.2) ||
 	(Math.abs(y) < 0.03 && x > 0 && x < 0.2);
 const disc = (x: number, y: number): boolean => Math.hypot(x, y) < 0.36;
+const smallSeal = (x: number, y: number): boolean => roundSeal(x * 1.6, y * 1.6);
+const smallDisc = (x: number, y: number): boolean => disc(x * 1.6, y * 1.6);
+const isOnSheet = (x: number, y: number): boolean => Math.max(Math.abs(x), Math.abs(y)) < 0.36;
 const shadow = (x: number): number => 1 - 0.35 * Math.min(1, Math.max(0, (x - 0.4) / 0.4));
 
 function takePicture(picture: Picture): Uint8ClampedArray {
@@ -38,11 +44,13 @@ function takePicture(picture: Picture): Uint8ClampedArray {
 		const x: number = (index % SIZE) / SIZE;
 		const y: number = Math.floor(index / SIZE) / SIZE;
 		const cover: number = seal(x - 0.5, y - 0.5) ? strength : 0;
+		const isPaper: boolean = !picture.surroundings || isOnSheet(x - 0.5, y - 0.5);
+		const base: Color = isPaper ? paper : (picture.surroundings ?? paper);
 		random = (random * 16807) % 2147483647;
 		const grain: number = ((random / 2147483647) * 2 - 1) * noise;
 		for (let channel: number = 0; channel < 3; channel += 1) {
 			const reflected: number = 1 - cover + (cover * ink[channel]) / 255;
-			rgba[index * 4 + channel] = paper[channel] * light(x, y) * reflected + grain;
+			rgba[index * 4 + channel] = base[channel] * light(x, y) * reflected + grain;
 		}
 		rgba[index * 4 + 3] = 255;
 	}
@@ -59,6 +67,7 @@ function removeBackground(picture: Picture): { ink: number[]; paper: number[] } 
 	for (let index: number = 0; index < SIZE * SIZE; index += 1) {
 		const x: number = (index % SIZE) / SIZE - 0.5;
 		const y: number = Math.floor(index / SIZE) / SIZE - 0.5;
+		if (picture.surroundings && !isOnSheet(x, y)) continue;
 		opacity[seal(x, y) ? 'ink' : 'paper'].push(rgba[index * 4 + 3]);
 	}
 	return opacity;
@@ -80,7 +89,8 @@ describe('whitenPhotographedPaper', () => {
 		['a shadow across the seal', { paper: GREY, ink: VERMILION, light: shadow }],
 		['white paper with a shadow', { paper: [250, 249, 247], ink: VERMILION, light: shadow }],
 		['a solid vermilion seal', { paper: GREY, ink: VERMILION, seal: disc }],
-		['a solid black seal', { paper: GREY, ink: BLACK, seal: disc }]
+		['a solid black seal', { paper: GREY, ink: BLACK, seal: disc }],
+		['a sheet on a desk', { paper: GREY, ink: VERMILION, seal: smallSeal, surroundings: DESK }]
 	])('clears the paper and keeps the ink: %s', (_name, picture) => {
 		const opacity = removeBackground(picture);
 
@@ -94,7 +104,8 @@ describe('whitenPhotographedPaper', () => {
 		['black', { paper: GREY, ink: BLACK }],
 		['blue', { paper: GREY, ink: BLUE }],
 		['solid vermilion', { paper: GREY, ink: VERMILION, seal: disc }],
-		['solid black', { paper: GREY, ink: BLACK, seal: disc }]
+		['solid black', { paper: GREY, ink: BLACK, seal: disc }],
+		['on a desk', { paper: GREY, ink: BLACK, seal: smallDisc, surroundings: DESK }]
 	])('keeps a faint impression: %s', (_name, picture) => {
 		const opacity = removeBackground({ ...picture, strength: 0.3 });
 
@@ -113,6 +124,14 @@ describe('whitenPhotographedPaper', () => {
 		['a scan on off-white paper', { paper: [248, 247, 244], ink: VERMILION }],
 		['a pale scan on white paper', { paper: [255, 255, 255], ink: BLACK, strength: 0.15 }],
 		['strongly coloured paper', { paper: [220, 90, 80], ink: BLACK }],
+		[
+			'a pale solid seal on lighter paper, like a sheet on a desk',
+			{ paper: [226, 208, 200], ink: BLACK, seal: () => false, surroundings: [232, 231, 229] }
+		],
+		[
+			'a white sheet on a desk',
+			{ paper: [255, 255, 255], ink: VERMILION, seal: smallSeal, surroundings: DESK }
+		],
 		['a picture that is too dark', { paper: [70, 69, 68], ink: VERMILION }],
 		[
 			'a pale black seal that reaches the edges, like a shadow',
