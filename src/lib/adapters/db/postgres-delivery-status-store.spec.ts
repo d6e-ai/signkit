@@ -34,6 +34,7 @@ describe('PostgresDeliveryStatusStore', () => {
 				recipientRole: 'approver',
 				routingOrder: 2,
 				deliveryStatus: 'delivered',
+				retryable: false,
 				attempts: 1,
 				availableAt: new Date('2026-09-12T00:00:00.000Z'),
 				deliveredAt: new Date('2026-09-12T00:01:00.000Z'),
@@ -49,6 +50,8 @@ describe('PostgresDeliveryStatusStore', () => {
 			deliveries: [
 				{
 					recipientRole: 'approver',
+					retryable: false,
+					attempts: 1,
 					deliveredAt: '2026-09-12T00:01:00.000Z'
 				}
 			]

@@ -133,6 +133,15 @@ provider-acceptance/database-completion gap is explicitly at-least-once: a crash
 acceptance can cause a later duplicate, so mail content and downstream integrations must tolerate
 it.
 
+A committed send or reissue also starts one drain at once, without delaying its response
+(`waitUntil` on Workers, detached in process on Node), so its emails normally do not wait for the
+schedule; a server invitation whose note to D6E Auth failed is retried the same way. This drain uses
+the same claims and leases, oldest due rows first whichever envelope they belong to, but takes at
+most five, no more than are sent concurrently: Workers cancel such work 30 seconds after the
+response, and one slow provider can use most of that. Everything else that is due is sent by the
+scheduled drain, which also reclaims rows left by a cancelled immediate drain once their lease has
+expired.
+
 ## Operator reads and fields
 
 Operators recover authoring and send state through active-instance-member or scoped API-key
@@ -148,9 +157,21 @@ same public envelope projection.
 
 Operators read invitation progress through active-instance-member or scoped API-key authorization on
 `GET /api/v1/envelopes/{envelopeId}/deliveries`. The response contains the envelope state plus
-recipient ID, role, routing order, delivery state, attempts, timestamps, and a sanitized machine
-error code; it omits recipient email/name, capability material, sealing metadata, provider
-credentials, provider response bodies, and internal outbox IDs.
+recipient ID, role, routing order, delivery state, retryability, attempts, timestamps, and a
+sanitized machine error code; it omits recipient email/name, capability material, sealing metadata,
+provider credentials, provider response bodies, and internal outbox IDs.
+
+The error code (`errorCode`) explains any delivery that has not been delivered, whether or not it
+was attempted:
+
+- After a failed attempt it names the failure. `retryable` says whether the delivery is tried again.
+  The Cloudflare binding's daily limit (`E_DAILY_LIMIT_EXCEEDED`) is reported as `e_quota_exceeded`;
+  the REST API answers a daily limit and a rate limit alike, as `mail_rate_limited`. Both stay
+  retryable until the attempts run out (`delivery_attempts_exhausted`).
+- When SignKit called the delivery off it names the reason, and `retryable` is false:
+  `envelope_terminal` (the envelope was completed, declined, voided, or expired),
+  `capability_superseded` (a newer link replaced this one), or `delivery_not_eligible` (when the
+  delivery was due, the link had expired or been revoked, or the recipient no longer needed it).
 
 `POST /api/v1/envelopes/{envelopeId}/fields` places signing fields while an envelope is `ready`,
 before it is sent. It is an idempotent, whole-set replace: the body carries the expected Git

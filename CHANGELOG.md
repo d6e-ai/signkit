@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/v1/envelopes/{envelopeId}/deliveries` now returns `retryable`, which says whether an email that was not delivered is tried again, and the OpenAPI document describes the whole response, including what `errorCode` means. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
+### Changed
+
+- Sending an envelope or reissuing a link now starts sending right away instead of waiting for the next scheduled run: up to five of the emails that are due, oldest first. The scheduled run still sends the rest and every retry. A server invitation that D6E Auth could not take is retried right away in the same way. Failures are logged like those of the scheduled run, so existing alerts cover them (see [maintenance monitoring](docs/operations/maintenance-monitoring.md#what-gets-logged-and-when)) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+- On Cloudflare Workers, reaching the daily email limit is now recorded as `e_quota_exceeded` instead of `e_daily_limit_exceeded`. It is retried as before ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
 ### Fixed
 
 - On Cloudflare Workers, a slow or unanswered read of the branding cache can no longer hold up recipient pages (`/s`, `/sign`, `/c`) or `/branding/logo` indefinitely. Each read now ends after 500 ms and counts as a cache miss: the server asks D6E Auth instead and, if that fails too, reuses the branding it still has in memory or shows SignKit's own name. This is a precaution; brand names, logos, and cache lifetimes are unchanged. See [recipient-page branding](docs/architecture/recipient-branding.md#caching-and-failure-fallback) ([#350](https://github.com/d6e-ai/signkit/pull/350)).

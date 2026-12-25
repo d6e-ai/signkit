@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { DeliveryStatusService } from '$lib/application/delivery/delivery-status';
 import { D1DeliveryOutboxStore } from './d1-delivery-outbox-store';
+import { D1DeliveryStatusStore } from './d1-delivery-status-store';
 import { sqliteD1Database } from './sqlite-d1-test-support';
 
 const MIGRATIONS: readonly string[] = [
@@ -276,6 +278,85 @@ describe('D1DeliveryOutboxStore SQLite integration', () => {
 					updatedAt: '2026-09-12T00:05:00.000Z'
 				})
 			).resolves.toEqual({ outcome: 'stale' });
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	it('projects retryable errorCode and attempts via D1DeliveryStatusStore and clears errorCode once delivered', async () => {
+		const { database, sqlite } = fixture();
+		try {
+			const outbox = new D1DeliveryOutboxStore(database);
+			const statusService = new DeliveryStatusService(new D1DeliveryStatusStore(database));
+
+			const firstClaims = await outbox.claimPendingInvitations({
+				claimToken: 'lease-token-retry-1',
+				claimedAt: '2026-09-12T00:00:00.000Z',
+				staleBefore: '2026-09-11T23:55:00.000Z',
+				limit: 10
+			});
+			expect(firstClaims).toHaveLength(1);
+
+			await expect(
+				outbox.failInvitationDelivery({
+					deliveryId: firstClaims[0].deliveryId,
+					claimToken: 'lease-token-retry-1',
+					errorCode: 'e_quota_exceeded',
+					retryable: true,
+					nextAvailableAt: '2026-09-12T00:00:30.000Z',
+					failedAt: '2026-09-12T00:00:01.000Z'
+				})
+			).resolves.toEqual({ outcome: 'failed' });
+
+			await expect(
+				statusService.find('01920000-0000-7000-8000-000000000001')
+			).resolves.toMatchObject({
+				envelopeId: '01920000-0000-7000-8000-000000000001',
+				deliveries: [
+					{
+						recipientId: '01930000-0000-7000-8000-000000000001',
+						status: 'failed',
+						retryable: true,
+						attempts: 1,
+						availableAt: '2026-09-12T00:00:30.000Z',
+						deliveredAt: null,
+						errorCode: 'e_quota_exceeded'
+					}
+				]
+			});
+
+			const secondClaims = await outbox.claimPendingInvitations({
+				claimToken: 'lease-token-retry-2',
+				claimedAt: '2026-09-12T00:00:35.000Z',
+				staleBefore: '2026-09-12T00:00:00.000Z',
+				limit: 10
+			});
+			expect(secondClaims).toHaveLength(1);
+			expect(secondClaims[0].attempts).toBe(2);
+
+			await expect(
+				outbox.completeInvitationDelivery({
+					deliveryId: secondClaims[0].deliveryId,
+					claimToken: 'lease-token-retry-2',
+					deliveredAt: '2026-09-12T00:00:36.000Z',
+					providerMessageId: '<msg-1@example.com>'
+				})
+			).resolves.toEqual({ outcome: 'completed' });
+
+			await expect(
+				statusService.find('01920000-0000-7000-8000-000000000001')
+			).resolves.toMatchObject({
+				deliveries: [
+					{
+						recipientId: '01930000-0000-7000-8000-000000000001',
+						status: 'delivered',
+						retryable: false,
+						attempts: 2,
+						deliveredAt: '2026-09-12T00:00:36.000Z',
+						errorCode: null
+					}
+				]
+			});
 		} finally {
 			sqlite.close();
 		}

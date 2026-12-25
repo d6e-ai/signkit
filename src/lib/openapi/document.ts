@@ -879,6 +879,74 @@ const JSON_BODY: Record<string, unknown> = {
 const COMPLETION_FAILED_AT_PATTERN: string =
 	'^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$';
 
+const ENVELOPE_DELIVERY_ITEM: Record<string, unknown> = {
+	type: 'object',
+	required: [
+		'recipientId',
+		'recipientRole',
+		'routingOrder',
+		'status',
+		'retryable',
+		'attempts',
+		'availableAt',
+		'deliveredAt',
+		'updatedAt',
+		'errorCode'
+	],
+	additionalProperties: false,
+	properties: {
+		recipientId: UUIDV7,
+		recipientRole: { type: 'string', enum: ['signer', 'approver', 'viewer', 'prefill', 'cc'] },
+		routingOrder: { type: 'integer', minimum: 1 },
+		status: { type: 'string', enum: ['blocked', 'pending', 'processing', 'delivered', 'failed'] },
+		retryable: {
+			type: 'boolean',
+			description:
+				'True while this delivery may still be scheduled or retried (including retryable transient failures); false once delivered or permanently failed.'
+		},
+		attempts: { type: 'integer', minimum: 0 },
+		availableAt: { type: ['string', 'null'], format: 'date-time' },
+		deliveredAt: { type: ['string', 'null'], format: 'date-time' },
+		updatedAt: { type: 'string', format: 'date-time' },
+		errorCode: {
+			type: ['string', 'null'],
+			pattern: '^[a-z][a-z0-9_]{1,64}$',
+			description:
+				'Sanitized machine code for why this delivery has not been delivered. After a failed attempt it names the failure (such as e_quota_exceeded, mail_rate_limited, delivery_attempts_exhausted, or recipient_rejected). When SignKit called the delivery off, possibly before any attempt, it names the reason and retryable is false: envelope_terminal (the envelope was completed, declined, voided, or expired), capability_superseded (a newer link replaced this one), or delivery_not_eligible (when the delivery was due, the link had expired or been revoked, or the recipient no longer needed it). Null until a failure or cancellation and cleared once delivered; never contains raw provider messages or credentials.'
+		}
+	}
+};
+
+const ENVELOPE_DELIVERIES_RESPONSE: Record<string, unknown> = {
+	type: 'object',
+	required: ['delivery'],
+	additionalProperties: false,
+	properties: {
+		delivery: {
+			type: 'object',
+			required: ['envelopeId', 'envelopeStatus', 'deliveries'],
+			additionalProperties: false,
+			properties: {
+				envelopeId: UUIDV7,
+				envelopeStatus: {
+					type: 'string',
+					enum: [
+						'draft',
+						'ready',
+						'sent',
+						'in_progress',
+						'completed',
+						'declined',
+						'expired',
+						'voided'
+					]
+				},
+				deliveries: { type: 'array', items: { $ref: '#/components/schemas/EnvelopeDeliveryItem' } }
+			}
+		}
+	}
+};
+
 const CURRENT_COMPLETION_DELIVERY_ITEM: Record<string, unknown> = {
 	type: 'object',
 	required: [
@@ -2241,9 +2309,13 @@ export function openApiDocument(): Record<string, unknown> {
 				get: op({
 					summary: 'Read invitation delivery status',
 					operationId: 'getEnvelopeDeliveries',
+					description:
+						'Safe invitation delivery status read: recipient ID, role, routing order, delivery status, retryable flag, attempts, schedule/delivery timestamps, and sanitized errorCode (the latest failure or the reason the delivery was called off; null until then and cleared once delivered). Never exposes recipient PII, capability tokens, provider response bodies, or internal outbox IDs.',
 					tags: ['Envelopes'],
 					parameters: [envelopeIdParam],
-					responses: jsonResponse('200', 'Delivery status', { type: 'object' })
+					responses: jsonResponse('200', 'Delivery status', {
+						$ref: '#/components/schemas/EnvelopeDeliveriesResponse'
+					})
 				})
 			},
 			'/api/v1/envelopes/{envelopeId}/completion-artifact': {
@@ -3507,6 +3579,8 @@ export function openApiDocument(): Record<string, unknown> {
 				DraftRevisionHistoryPage: DRAFT_REVISION_HISTORY_PAGE,
 				DraftExactRevision: DRAFT_EXACT_REVISION,
 				RevisionDiff: REVISION_DIFF,
+				EnvelopeDeliveryItem: ENVELOPE_DELIVERY_ITEM,
+				EnvelopeDeliveriesResponse: ENVELOPE_DELIVERIES_RESPONSE,
 				CurrentCompletionDeliveryItem: CURRENT_COMPLETION_DELIVERY_ITEM,
 				CompletionDeliveriesResponse: COMPLETION_DELIVERIES_RESPONSE,
 				CompletionAccessReissueReceipt: COMPLETION_ACCESS_REISSUE_RECEIPT,

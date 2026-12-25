@@ -1,5 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { describe, expect, it, vi } from 'vitest';
+import type { InvitationDeliveryService } from '$lib/application/delivery/delivery-service';
 import type {
 	RecipientCapabilityReissueApplicationPort,
 	ReissueRecipientCapabilityResult
@@ -10,6 +11,7 @@ import {
 	type EnvelopeReissueApplicationResolver
 } from './envelope-reissue';
 import { createHttpRequestEvent, instanceScopedLocals } from './http-handler-test-support';
+import { IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT } from './immediate-delivery-drain';
 
 const envelopeId: string = '01900000-0000-7000-8000-000000000001';
 const recipientId: string = '01900000-0000-7000-8000-000000000003';
@@ -22,6 +24,7 @@ function event(input: {
 	body?: string;
 	headers?: HeadersInit;
 	locals?: App.Locals;
+	platform?: Readonly<App.Platform>;
 	envelopeId?: string;
 	recipientId?: string;
 	pathname?: string;
@@ -33,7 +36,7 @@ function event(input: {
 		(recId
 			? `/api/v1/envelopes/${envId}/recipients/${recId}/reissue`
 			: `/api/v1/envelopes/${envId}/reissue`);
-	return createHttpRequestEvent({
+	const requestEvent = createHttpRequestEvent({
 		pathname,
 		method: 'POST',
 		body: input.body,
@@ -42,6 +45,10 @@ function event(input: {
 		params: { envelopeId: envId, ...(recId ? { recipientId: recId } : {}) },
 		jsonBodyContentType: true
 	});
+	if (input.platform !== undefined) {
+		(requestEvent as { platform?: Readonly<App.Platform> }).platform = input.platform;
+	}
+	return requestEvent;
 }
 
 function publishedResult(overrides: Partial<PublishedReissueResult> = {}): PublishedReissueResult {
@@ -248,5 +255,99 @@ describe('envelope reissue HTTP handler', () => {
 		);
 		expect(auditConflictRes.status).toBe(409);
 		expect(auditConflictRes.headers.get('retry-after')).toBe('1');
+	});
+
+	it('triggers an immediate bounded delivery drain via waitUntil on published reissue', async () => {
+		const deliverPendingInvitations = vi.fn(async () => ({
+			claimed: 1,
+			delivered: 1,
+			retryableFailed: 0,
+			permanentlyFailed: 0,
+			integrityFailed: 0,
+			stale: 0,
+			outcomes: []
+		}));
+		const resolveDelivery = vi.fn(
+			async () => ({ deliverPendingInvitations }) as unknown as InvitationDeliveryService
+		);
+		const waitUntil = vi.fn();
+		const platform = { context: { waitUntil } } as unknown as App.Platform;
+
+		const response = await createEnvelopeReissueHandler(
+			() => application(),
+			resolveDelivery
+		)(
+			event({
+				envelopeId,
+				recipientId,
+				body: JSON.stringify({}),
+				headers: { 'idempotency-key': 'reissue-1' },
+				platform
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(waitUntil).toHaveBeenCalledTimes(1);
+		await waitUntil.mock.calls[0][0];
+		expect(resolveDelivery).toHaveBeenCalledWith({ platform });
+		expect(deliverPendingInvitations).toHaveBeenCalledWith(IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT);
+	});
+
+	it('does not trigger immediate delivery drain on replayed or failed reissue', async () => {
+		for (const outcome of [
+			{ outcome: 'replayed', result: publishedResult() } as ReissueRecipientCapabilityResult,
+			{ outcome: 'delivery_in_flight' } as ReissueRecipientCapabilityResult
+		]) {
+			const resolveDelivery = vi.fn(async () => null);
+			const waitUntil = vi.fn();
+			const platform = { context: { waitUntil } } as unknown as App.Platform;
+
+			await createEnvelopeReissueHandler(
+				() => application(outcome),
+				resolveDelivery
+			)(
+				event({
+					envelopeId,
+					recipientId,
+					body: JSON.stringify({}),
+					headers: { 'idempotency-key': 'reissue-1' },
+					platform
+				})
+			);
+
+			expect(waitUntil).not.toHaveBeenCalled();
+			expect(resolveDelivery).not.toHaveBeenCalled();
+		}
+	});
+
+	it('swallows immediate delivery drain failures without affecting the 200 reissue response', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const waitUntil = vi.fn();
+		const platform = { context: { waitUntil } } as unknown as App.Platform;
+		const resolveDelivery = vi.fn(async () => {
+			throw new Error('provider credentials=secret');
+		});
+
+		try {
+			const response = await createEnvelopeReissueHandler(
+				() => application(),
+				resolveDelivery
+			)(
+				event({
+					envelopeId,
+					recipientId,
+					body: JSON.stringify({}),
+					headers: { 'idempotency-key': 'reissue-1' },
+					platform
+				})
+			);
+
+			expect(response.status).toBe(200);
+			expect(waitUntil).toHaveBeenCalledTimes(1);
+			await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+			expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('credentials=secret');
+		} finally {
+			errorSpy.mockRestore();
+		}
 	});
 });

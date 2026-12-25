@@ -1,11 +1,13 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { describe, expect, it, vi } from 'vitest';
+import type { InvitationDeliveryService } from '$lib/application/delivery/delivery-service';
 import type {
 	EnvelopeSendApplicationPort,
 	SendEnvelopeResult
 } from '$lib/application/envelopes/send';
 import { createEnvelopeSendHandler, type EnvelopeSendApplicationResolver } from './envelope-send';
 import { createHttpRequestEvent, instanceScopedLocals } from './http-handler-test-support';
+import { IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT } from './immediate-delivery-drain';
 
 const envelopeId: string = '01900000-0000-7000-8000-000000000001';
 const readyAuditEventId: string = '01900000-0000-7000-8000-000000000099';
@@ -13,8 +15,13 @@ const readyAuditEventId: string = '01900000-0000-7000-8000-000000000099';
 function locals(state: App.Locals['identityState'] = 'active'): App.Locals {
 	return instanceScopedLocals(state);
 }
-function event(input: { body?: string; headers?: HeadersInit; locals?: App.Locals }): RequestEvent {
-	return createHttpRequestEvent({
+function event(input: {
+	body?: string;
+	headers?: HeadersInit;
+	locals?: App.Locals;
+	platform?: Readonly<App.Platform>;
+}): RequestEvent {
+	const requestEvent = createHttpRequestEvent({
 		pathname: `/api/v1/envelopes/${envelopeId}/send`,
 		method: 'POST',
 		body: input.body,
@@ -23,6 +30,10 @@ function event(input: { body?: string; headers?: HeadersInit; locals?: App.Local
 		params: { envelopeId },
 		jsonBodyContentType: true
 	});
+	if (input.platform !== undefined) {
+		(requestEvent as { platform?: Readonly<App.Platform> }).platform = input.platform;
+	}
+	return requestEvent;
 }
 function body(): string {
 	return JSON.stringify({ expectedGeneration: 2, expectedReadyAuditEventId: readyAuditEventId });
@@ -107,5 +118,92 @@ describe('envelope send HTTP handler', () => {
 			application({ outcome: 'replayed', result: result.result })
 		)(event({ body: body(), headers: { 'idempotency-key': 'send-1' } }));
 		expect(response.headers.get('idempotency-replayed')).toBe('true');
+	});
+
+	it('triggers an immediate bounded delivery drain via waitUntil on published send', async () => {
+		const deliverPendingInvitations = vi.fn(async () => ({
+			claimed: 1,
+			delivered: 1,
+			retryableFailed: 0,
+			permanentlyFailed: 0,
+			integrityFailed: 0,
+			stale: 0,
+			outcomes: []
+		}));
+		const resolveDelivery = vi.fn(
+			async () => ({ deliverPendingInvitations }) as unknown as InvitationDeliveryService
+		);
+		const waitUntil = vi.fn();
+		const platform = { context: { waitUntil } } as unknown as App.Platform;
+
+		const response: Response = await createEnvelopeSendHandler(
+			() => application(),
+			resolveDelivery
+		)(event({ body: body(), headers: { 'idempotency-key': 'send-1' }, platform }));
+
+		expect(response.status).toBe(202);
+		expect(waitUntil).toHaveBeenCalledTimes(1);
+		await waitUntil.mock.calls[0][0];
+		expect(resolveDelivery).toHaveBeenCalledWith({ platform });
+		expect(deliverPendingInvitations).toHaveBeenCalledWith(IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT);
+	});
+
+	it('does not trigger immediate delivery drain on replay, error, or zero queued deliveries', async () => {
+		const published = application();
+		const result: SendEnvelopeResult = await published.send(
+			{ id: 'x', createdByUserId: 'x' },
+			envelopeId,
+			{ idempotencyKey: 'x', expectedGeneration: 2, expectedReadyAuditEventId: readyAuditEventId }
+		);
+		if (result.outcome !== 'published') throw new Error('fixture failed');
+
+		for (const outcome of [
+			{ outcome: 'replayed', result: result.result } as SendEnvelopeResult,
+			{ outcome: 'not_ready' } as SendEnvelopeResult,
+			{
+				outcome: 'published',
+				result: { ...result.result, queuedDeliveryCount: 0 }
+			} as SendEnvelopeResult
+		]) {
+			const resolveDelivery = vi.fn(async () => null);
+			const waitUntil = vi.fn();
+			const platform = { context: { waitUntil } } as unknown as App.Platform;
+
+			await createEnvelopeSendHandler(
+				() => application(outcome),
+				resolveDelivery
+			)(event({ body: body(), headers: { 'idempotency-key': 'send-1' }, platform }));
+
+			expect(waitUntil).not.toHaveBeenCalled();
+			expect(resolveDelivery).not.toHaveBeenCalled();
+		}
+	});
+
+	it('swallows immediate delivery drain failures without affecting the 202 response', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const waitUntil = vi.fn();
+		const platform = { context: { waitUntil } } as unknown as App.Platform;
+		const resolveDelivery = vi.fn(
+			async () =>
+				({
+					deliverPendingInvitations: async () => {
+						throw new Error('smtp auth secret=abc');
+					}
+				}) as unknown as InvitationDeliveryService
+		);
+
+		try {
+			const response: Response = await createEnvelopeSendHandler(
+				() => application(),
+				resolveDelivery
+			)(event({ body: body(), headers: { 'idempotency-key': 'send-1' }, platform }));
+
+			expect(response.status).toBe(202);
+			expect(waitUntil).toHaveBeenCalledTimes(1);
+			await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+			expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('secret=abc');
+		} finally {
+			errorSpy.mockRestore();
+		}
 	});
 });

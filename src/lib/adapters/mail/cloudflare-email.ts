@@ -107,6 +107,10 @@ export class CloudflareRestMailSender implements MailSender {
 		}
 
 		if (!response.ok) {
+			const errorEnvelope: Record<string, unknown> | null = await parseJsonObject(response);
+			if (isRestQuotaExceeded(errorEnvelope)) {
+				throw new MailDeliveryError('e_quota_exceeded', true);
+			}
 			throw new MailDeliveryError(
 				response.status === 429 ? 'mail_rate_limited' : `mail_http_${response.status}`,
 				true
@@ -134,13 +138,53 @@ export class CloudflareRestMailSender implements MailSender {
 }
 
 function bindingErrorCode(error: unknown): string {
-	if (typeof error !== 'object' || error === null || !('code' in error)) return 'E_UNKNOWN';
-	const code: unknown = error.code;
-	return typeof code === 'string' ? code : 'E_UNKNOWN';
+	if (typeof error !== 'object' || error === null) return 'E_UNKNOWN';
+	if ('code' in error && typeof error.code === 'string' && error.code !== 'E_UNKNOWN') {
+		return error.code;
+	}
+	if ('over_quota' in error && error.over_quota === true) {
+		return 'E_QUOTA_EXCEEDED';
+	}
+	const message: string | null =
+		'message' in error && typeof error.message === 'string' ? error.message : null;
+	if (message !== null) {
+		if (/\b(?:over[_\s-]?quota|quota[_\s-]?exceeded|daily[_\s-]?limit)\b/i.test(message)) {
+			return 'E_QUOTA_EXCEEDED';
+		}
+		if (/\b(?:rate[_\s-]?limit(?:ed|s)?|too\s+many\s+requests)\b/i.test(message)) {
+			return 'E_RATE_LIMIT_EXCEEDED';
+		}
+	}
+	if ('code' in error && typeof error.code === 'string') return error.code;
+	return 'E_UNKNOWN';
 }
 
 function bindingDeliveryCode(code: string): string {
+	// The binding's documented code for a reached daily sending quota. Report it
+	// under the one quota code this adapter uses for every other quota signal.
+	if (code === 'E_DAILY_LIMIT_EXCEEDED') return 'e_quota_exceeded';
 	return /^E_[A-Z0-9_]+$/.test(code) ? code.toLowerCase() : 'mail_binding_error';
+}
+
+async function parseJsonObject(response: Response): Promise<Record<string, unknown> | null> {
+	try {
+		const body: unknown = await response.json();
+		return typeof body === 'object' && body !== null && !Array.isArray(body)
+			? (body as Record<string, unknown>)
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+function isRestQuotaExceeded(body: Record<string, unknown> | null): boolean {
+	if (body === null) return false;
+	if (body.over_quota === true) return true;
+	const result: unknown = body.result;
+	if (typeof result === 'object' && result !== null && 'over_quota' in result) {
+		if ((result as { over_quota?: unknown }).over_quota === true) return true;
+	}
+	return false;
 }
 
 async function parseRestEnvelope(response: Response): Promise<CloudflareRestEnvelope | null> {

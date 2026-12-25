@@ -33,6 +33,7 @@ describe('D1DeliveryStatusStore', () => {
 				recipient_role: 'signer',
 				routing_order: 1,
 				delivery_status: 'pending',
+				retryable: 1,
 				attempts: 0,
 				available_at: '2026-09-12T00:00:00.000Z',
 				delivered_at: null,
@@ -46,7 +47,7 @@ describe('D1DeliveryStatusStore', () => {
 
 		expect(result).toMatchObject({
 			envelopeId: 'envelope-1',
-			deliveries: [{ recipientId: 'recipient-1', status: 'pending' }]
+			deliveries: [{ recipientId: 'recipient-1', status: 'pending', retryable: true, attempts: 0 }]
 		});
 		expect(fake.record.bindings).toEqual(['envelope-1']);
 		expect(fake.record.sql).toContain('delivery.envelope_id = envelope.id');
@@ -66,6 +67,7 @@ describe('D1DeliveryStatusStore', () => {
 				recipient_role: null,
 				routing_order: null,
 				delivery_status: null,
+				retryable: null,
 				attempts: null,
 				available_at: null,
 				delivered_at: null,

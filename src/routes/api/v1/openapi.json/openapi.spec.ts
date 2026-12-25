@@ -136,5 +136,56 @@ describe('GET /api/v1/openapi.json', () => {
 		).schemas.Envelope;
 		expect(envelopeSchema.additionalProperties).toBe(false);
 		expect(envelopeSchema.properties).not.toHaveProperty('repositoryArchiveKey');
+
+		const deliveryItemSchema = (
+			document.components as {
+				schemas: {
+					EnvelopeDeliveryItem: {
+						required: string[];
+						additionalProperties: boolean;
+						properties: Record<string, unknown>;
+					};
+					EnvelopeDeliveriesResponse: { additionalProperties: boolean };
+				};
+			}
+		).schemas.EnvelopeDeliveryItem;
+		expect(deliveryItemSchema.additionalProperties).toBe(false);
+		expect(deliveryItemSchema.required).toEqual(
+			expect.arrayContaining([
+				'recipientId',
+				'recipientRole',
+				'routingOrder',
+				'status',
+				'retryable',
+				'attempts',
+				'availableAt',
+				'deliveredAt',
+				'updatedAt',
+				'errorCode'
+			])
+		);
+		const errorCodeDescription: string = (
+			deliveryItemSchema.properties.errorCode as { description: string }
+		).description;
+		for (const code of [
+			'e_quota_exceeded',
+			'mail_rate_limited',
+			'delivery_attempts_exhausted',
+			'recipient_rejected',
+			'envelope_terminal',
+			'capability_superseded',
+			'delivery_not_eligible'
+		]) {
+			expect(errorCodeDescription).toContain(code);
+		}
+		expect(deliveryItemSchema.properties).not.toHaveProperty('lastError');
+		expect(deliveryItemSchema.properties).not.toHaveProperty('deliveryId');
+		expect(
+			(
+				document.components as {
+					schemas: { EnvelopeDeliveriesResponse: { additionalProperties: boolean } };
+				}
+			).schemas.EnvelopeDeliveriesResponse.additionalProperties
+		).toBe(false);
 	});
 });
