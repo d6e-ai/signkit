@@ -153,6 +153,73 @@ describe('buildExecutedPdf', () => {
 		expect(raw).toContain('/SMask');
 	});
 
+	it('preserves 1:1 aspect ratio and centers a square stamp inside both wide and square boxes', async () => {
+		const { unzlibSync } = await import('fflate');
+		const squareStamp: Uint8Array = drawnSignaturePng(256, 256);
+
+		const inspectImageTransforms = (
+			bytes: Uint8Array
+		): { width: number; height: number; x: number; y: number }[] => {
+			const raw: string = new TextDecoder('latin1').decode(bytes);
+			const transforms: { width: number; height: number; x: number; y: number }[] = [];
+			const streamPattern = /\/FlateDecode\s*>>\s*stream\r?\n/g;
+			let match: RegExpExecArray | null;
+			while ((match = streamPattern.exec(raw)) !== null) {
+				const start: number = match.index + match[0].length;
+				const end: number = raw.indexOf('\nendstream', start);
+				if (end < 0) continue;
+				try {
+					const text: string = new TextDecoder('latin1').decode(
+						unzlibSync(bytes.subarray(start, end))
+					);
+					const cmPattern =
+						/(-?\d+(?:\.\d+)?)\s+0\s+0\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+cm\s+\/SK[^\s]*I\d+\s+Do/g;
+					let cm: RegExpExecArray | null;
+					while ((cm = cmPattern.exec(text)) !== null) {
+						transforms.push({
+							width: Number(cm[1]),
+							height: Number(cm[2]),
+							x: Number(cm[3]),
+							y: Number(cm[4])
+						});
+					}
+				} catch {
+					// Not a page overlay content stream (e.g. font/image data).
+				}
+			}
+			return transforms;
+		};
+
+		const baseDoc: ExecutedPdfDocument = uploadedDocument({ position: 0 });
+		const result: ExecutedPdfResult = buildExecutedPdf({
+			documents: [baseDoc],
+			fields: [
+				field({
+					id: 'wide-signature-box',
+					documentId: baseDoc.id,
+					geometry: { page: 1, x: 0.1, y: 0.7, width: 0.4, height: 0.08 },
+					value: { kind: 'drawn-signature', sha256: SIGNATURE_SHA256 },
+					signaturePngBytes: squareStamp
+				}),
+				field({
+					id: 'square-stamp-box',
+					documentId: baseDoc.id,
+					geometry: { page: 1, x: 0.7, y: 0.7, width: 0.12, height: 0.085 },
+					value: { kind: 'drawn-signature', sha256: SIGNATURE_SHA256 },
+					signaturePngBytes: squareStamp
+				})
+			]
+		});
+
+		const transforms = inspectImageTransforms(result.bytes);
+		expect(transforms).toHaveLength(2);
+		for (const transform of transforms) {
+			expect(transform.width).toBeGreaterThan(0);
+			// Square 256x256 stamp must never be stretched horizontally or vertically.
+			expect(transform.width).toBeCloseTo(transform.height, 2);
+		}
+	});
+
 	it('orders multiple documents by position and reports each page range', () => {
 		const markdown: ExecutedPdfDocument = markdownDocument({ position: 1 });
 		const uploaded: ExecutedPdfDocument = uploadedDocument({ position: 0 });

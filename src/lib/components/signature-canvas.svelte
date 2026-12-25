@@ -1,6 +1,8 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
+	import { IconUpload } from '@tabler/icons-svelte';
 	import { Button } from '$lib/components/ui/button';
+	import { Checkbox } from '$lib/components/ui/checkbox';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Field from '$lib/components/ui/field';
 	import { Input } from '$lib/components/ui/input';
@@ -17,11 +19,25 @@
 		type SignatureDraft,
 		type SignatureMode
 	} from './signature-draft';
+	import {
+		ALLOWED_STAMP_IMAGE_MIME_TYPES,
+		decodeStampImageFile,
+		defaultStampText,
+		MAX_STAMP_TEXT_LENGTH,
+		renderHankoToCanvas,
+		renderUploadedStampToPng,
+		STAMP_CANVAS_SIZE,
+		validateStampImageFile,
+		type DecodedStampSource,
+		type RenderedStampPng,
+		type StampSubMode
+	} from './signature-stamp';
 
 	const CANVAS_WIDTH = 600;
 	const CANVAS_HEIGHT = 200;
 	const STROKE_COLOR = '#111827';
 	const STROKE_WIDTH = 2.5;
+	const STAMP_FILE_ACCEPT = ALLOWED_STAMP_IMAGE_MIME_TYPES.join(',');
 
 	let {
 		envelopeId,
@@ -54,22 +70,38 @@
 	let typedValue = $state('');
 	/**
 	 * An asset the field already committed, carried into the dialog so an
-	 * unchanged drawn signature can be re-confirmed without a second upload.
-	 * Any new stroke, a clear, or a mode switch discards it: reusing it after
-	 * the canvas changed would commit a picture the signer no longer sees.
+	 * unchanged drawn or stamped signature can be re-confirmed without a second
+	 * upload. Any new stroke, text edit, upload change, clear, or mode switch
+	 * discards it: reusing it after the preview changed would commit a picture
+	 * the signer no longer sees.
 	 */
 	let committedAssetRef = $state('');
+	let committedKind = $state<'draw' | 'stamp' | null>(null);
+	let committedStampSubMode = $state<StampSubMode>('generate');
+	let committedStampText = $state('');
 	let canvasElement = $state<HTMLCanvasElement | null>(null);
 	let typedInput = $state<HTMLInputElement | null>(null);
 	let hasDrawing = $state(false);
 	let drawing = $state(false);
+
+	let stampSubMode = $state<StampSubMode>('generate');
+	let stampText = $state('');
+	let stampCanvasElement = $state<HTMLCanvasElement | null>(null);
+	let uploadCanvasElement = $state<HTMLCanvasElement | null>(null);
+	let stampFileInput = $state<HTMLInputElement | null>(null);
+	let uploadedSource = $state<DecodedStampSource | null>(null);
+	let uploadedPreview = $state<RenderedStampPng | null>(null);
+	let removeWhiteBackground = $state(false);
+	let stampFileError = $state<string | null>(null);
+	let stampProcessToken = $state(0);
+
 	let uploadPending = $state(false);
 	let uploadError = $state<string | null>(null);
 	/**
 	 * Incremented by every action that invalidates an in-flight upload. A
 	 * response that arrives with a stale token is discarded rather than
-	 * committed, so a slow network cannot resurrect a drawing the signer
-	 * cleared, replaced, or cancelled.
+	 * committed, so a slow network cannot resurrect a drawing or stamp the
+	 * signer cleared, replaced, or cancelled.
 	 */
 	let uploadToken = $state(0);
 
@@ -77,19 +109,68 @@
 		!uploadPending &&
 			(mode === 'type'
 				? typedValue.trim().length > 0
-				: hasDrawing || isSignatureAssetRef(committedAssetRef))
+				: mode === 'draw'
+					? hasDrawing || isSignatureAssetRef(committedAssetRef)
+					: stampSubMode === 'generate'
+						? stampText.trim().length > 0
+						: uploadedPreview !== null || isSignatureAssetRef(committedAssetRef))
 	);
 
+	$effect(() => {
+		if (!open || mode !== 'stamp' || stampSubMode !== 'generate') return;
+		if (!stampCanvasElement) return;
+		renderHankoToCanvas(stampCanvasElement, stampText);
+	});
+
+	$effect(() => {
+		if (!open || mode !== 'stamp' || stampSubMode !== 'upload') return;
+		if (!uploadCanvasElement || !uploadedPreview) return;
+		uploadCanvasElement.width = uploadedPreview.width;
+		uploadCanvasElement.height = uploadedPreview.height;
+		const ctx = uploadCanvasElement.getContext('2d');
+		if (!ctx) return;
+		ctx.clearRect(0, 0, uploadedPreview.width, uploadedPreview.height);
+		ctx.drawImage(uploadedPreview.canvas, 0, 0);
+	});
+
+	onDestroy(() => {
+		uploadedSource?.close();
+		uploadedSource = null;
+	});
+
 	function triggerText(): string {
-		if (isSignatureAssetRef(value)) return m.signature_trigger_drawn();
+		if (isSignatureAssetRef(value)) {
+			return committedKind === 'stamp' ? m.signature_trigger_stamp() : m.signature_trigger_drawn();
+		}
 		if (value.trim().length > 0) return value;
 		return m.signature_trigger_empty();
 	}
 
+	function suggestedName(): string {
+		return signatureDisplayName ?? recipientName;
+	}
+
+	function clearUploadedStamp(): void {
+		stampProcessToken += 1;
+		uploadedSource?.close();
+		uploadedSource = null;
+		uploadedPreview = null;
+		removeWhiteBackground = false;
+		stampFileError = null;
+		if (stampFileInput) stampFileInput.value = '';
+	}
+
 	function applyDraft(draft: SignatureDraft): void {
-		mode = draft.mode;
+		clearUploadedStamp();
+		const restoreStamp: boolean = isSignatureAssetRef(value) && committedKind === 'stamp';
+		mode = restoreStamp ? 'stamp' : draft.mode;
 		typedValue = draft.typedValue;
 		committedAssetRef = draft.assetRef;
+		stampSubMode = restoreStamp ? committedStampSubMode : 'generate';
+		stampText =
+			restoreStamp && committedStampText.length > 0
+				? committedStampText
+				: defaultStampText(suggestedName());
 		hasDrawing = false;
 		drawing = false;
 		uploadPending = false;
@@ -104,8 +185,11 @@
 		// Closing for any reason -- Cancel, Escape, the overlay, the close
 		// button -- abandons the draft and any upload it started. Only the
 		// confirm button ever writes to `value`.
-		if (!next) uploadToken += 1;
-		if (next) applyDraft(draftFromCommitted(value, signatureDisplayName ?? recipientName));
+		if (!next) {
+			uploadToken += 1;
+			clearUploadedStamp();
+		}
+		if (next) applyDraft(draftFromCommitted(value, suggestedName()));
 	}
 
 	async function handleOpenAutoFocus(event: Event): Promise<void> {
@@ -175,6 +259,11 @@
 		drawing = false;
 	}
 
+	function clearStampUpload(): void {
+		discardDraftAsset();
+		clearUploadedStamp();
+	}
+
 	function postSignatureBytes(bytes: Uint8Array<ArrayBuffer>): Promise<Response> {
 		return fetch(
 			`/api/v1/signing/signature-assets?envelopeId=${encodeURIComponent(envelopeId)}&recipientId=${encodeURIComponent(recipientId)}`,
@@ -193,20 +282,24 @@
 		).join('');
 	}
 
+	async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array<ArrayBuffer>> {
+		const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+		if (!blob) throw new Error('canvas produced no image data');
+		return new Uint8Array(await blob.arrayBuffer());
+	}
+
 	/**
-	 * Uploads the current canvas and returns the asset reference, or null when
-	 * the attempt failed or was invalidated while in flight. Only an explicit
+	 * Uploads PNG bytes and returns the asset reference, or null when the
+	 * attempt failed or was invalidated while in flight. Only an explicit
 	 * "these exact bytes expired" refusal is retried, once, with the same
 	 * picture carrying a fresh nonce chunk (and so a fresh content hash).
 	 */
-	async function uploadDrawing(token: number): Promise<string | null> {
-		if (!canvasElement) return null;
+	async function uploadPngBytes(
+		bytes: Uint8Array<ArrayBuffer>,
+		token: number,
+		failureMessage: string
+	): Promise<string | null> {
 		try {
-			const blob: Blob | null = await new Promise((resolve) =>
-				canvasElement?.toBlob(resolve, 'image/png')
-			);
-			if (!blob) throw new Error('canvas produced no image data');
-			const bytes = new Uint8Array(await blob.arrayBuffer());
 			let response = await postSignatureBytes(bytes);
 			if (await isProblemOfType(response, SIGNATURE_ASSET_EXPIRED_PROBLEM)) {
 				if (token !== uploadToken || !open) return null;
@@ -223,19 +316,113 @@
 			return data.assetRef;
 		} catch {
 			if (token !== uploadToken || !open) return null;
-			uploadError = m.signature_canvas_upload_failed();
+			uploadError = failureMessage;
 			return null;
 		}
 	}
 
 	function handleModeChange(next: string): void {
-		const requested: SignatureMode = next === 'draw' ? 'draw' : 'type';
+		const requested: SignatureMode = next === 'draw' ? 'draw' : next === 'stamp' ? 'stamp' : 'type';
 		if (requested === mode) return;
 		// Switching modes abandons whatever the other mode was holding, in-flight
 		// upload included, so a confirm can only ever commit what is on screen.
 		discardDraftAsset();
 		hasDrawing = false;
+		stampFileError = null;
 		mode = requested;
+		if (requested === 'stamp' && stampText.trim().length === 0) {
+			stampText = defaultStampText(suggestedName());
+		}
+	}
+
+	function handleStampSubModeChange(next: StampSubMode): void {
+		if (next === stampSubMode) return;
+		discardDraftAsset();
+		stampFileError = null;
+		stampSubMode = next;
+	}
+
+	function handleStampTextInput(): void {
+		discardDraftAsset();
+	}
+
+	async function handleStampFileChange(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const file: File | undefined = input.files?.[0];
+		if (!file) return;
+
+		discardDraftAsset();
+		stampFileError = null;
+		const validation = validateStampImageFile(file);
+		if (!validation.ok) {
+			clearUploadedStamp();
+			stampFileError =
+				validation.reason === 'unsupported_type'
+					? m.signature_stamp_invalid_type()
+					: m.signature_stamp_file_too_large();
+			return;
+		}
+
+		const token: number = stampProcessToken + 1;
+		stampProcessToken = token;
+
+		let decoded: DecodedStampSource;
+		try {
+			decoded = await decodeStampImageFile(file);
+		} catch {
+			if (token !== stampProcessToken || !open) return;
+			clearUploadedStamp();
+			stampFileError = m.signature_stamp_decode_failed();
+			return;
+		}
+
+		if (token !== stampProcessToken || !open) {
+			decoded.close();
+			return;
+		}
+
+		const autoRemoveWhite: boolean = decoded.hasOpaqueWhiteBackground;
+		const rendered: RenderedStampPng | null = await renderUploadedStampToPng(decoded, {
+			removeWhiteBackground: autoRemoveWhite
+		});
+
+		if (token !== stampProcessToken || !open) {
+			decoded.close();
+			return;
+		}
+
+		if (rendered === null) {
+			decoded.close();
+			clearUploadedStamp();
+			stampFileError = m.signature_stamp_too_complex();
+			return;
+		}
+
+		uploadedSource?.close();
+		uploadedSource = decoded;
+		removeWhiteBackground = autoRemoveWhite;
+		uploadedPreview = rendered;
+	}
+
+	async function handleRemoveWhiteBgChange(checked: boolean): Promise<void> {
+		removeWhiteBackground = checked;
+		discardDraftAsset();
+		stampFileError = null;
+		const source = uploadedSource;
+		if (!source) return;
+
+		const token: number = stampProcessToken + 1;
+		stampProcessToken = token;
+		const rendered: RenderedStampPng | null = await renderUploadedStampToPng(source, {
+			removeWhiteBackground: checked
+		});
+		if (token !== stampProcessToken || !open) return;
+		if (rendered === null) {
+			uploadedPreview = null;
+			stampFileError = m.signature_stamp_too_complex();
+			return;
+		}
+		uploadedPreview = rendered;
 	}
 
 	async function confirmSignature(): Promise<void> {
@@ -243,30 +430,86 @@
 		if (mode === 'type') {
 			const trimmed: string = typedValue.trim();
 			if (trimmed.length === 0) return;
+			committedKind = null;
 			value = trimmed;
 			open = false;
 			return;
 		}
 
-		if (hasDrawing) {
-			const token: number = uploadToken;
-			uploadPending = true;
-			uploadError = null;
-			const assetRef: string | null = await uploadDrawing(token);
-			if (token === uploadToken) uploadPending = false;
-			// A stale token means the signer cleared, redrew, switched modes, or
-			// closed the dialog while this was in flight; committing now would
-			// attach an asset that no longer matches the canvas.
-			if (assetRef === null || token !== uploadToken || !open) return;
-			value = assetRef;
+		if (mode === 'draw') {
+			if (hasDrawing) {
+				if (!canvasElement) return;
+				const token: number = uploadToken;
+				uploadPending = true;
+				uploadError = null;
+				let assetRef: string | null = null;
+				try {
+					const bytes = await canvasToPngBytes(canvasElement);
+					assetRef = await uploadPngBytes(bytes, token, m.signature_canvas_upload_failed());
+				} catch {
+					if (token === uploadToken && open) uploadError = m.signature_canvas_upload_failed();
+				}
+				if (token === uploadToken) uploadPending = false;
+				// A stale token means the signer cleared, redrew, switched modes, or
+				// closed the dialog while this was in flight; committing now would
+				// attach an asset that no longer matches the canvas.
+				if (assetRef === null || token !== uploadToken || !open) return;
+				committedKind = 'draw';
+				value = assetRef;
+				open = false;
+				return;
+			}
+
+			if (isSignatureAssetRef(committedAssetRef)) {
+				value = committedAssetRef;
+				open = false;
+			}
+			return;
+		}
+
+		// Stamp mode: reuse an unchanged committed stamp asset ref without a second upload.
+		if (isSignatureAssetRef(committedAssetRef)) {
+			value = committedAssetRef;
 			open = false;
 			return;
 		}
 
-		if (isSignatureAssetRef(committedAssetRef)) {
-			value = committedAssetRef;
-			open = false;
+		const token: number = uploadToken;
+		let bytes: Uint8Array<ArrayBuffer>;
+		if (stampSubMode === 'generate') {
+			if (stampText.trim().length === 0 || !stampCanvasElement) return;
+			renderHankoToCanvas(stampCanvasElement, stampText);
+			uploadPending = true;
+			uploadError = null;
+			try {
+				bytes = await canvasToPngBytes(stampCanvasElement);
+			} catch {
+				if (token === uploadToken) {
+					uploadPending = false;
+					if (open) uploadError = m.signature_stamp_upload_failed();
+				}
+				return;
+			}
+		} else {
+			if (!uploadedPreview) return;
+			uploadPending = true;
+			uploadError = null;
+			bytes = uploadedPreview.bytes;
 		}
+
+		const assetRef: string | null = await uploadPngBytes(
+			bytes,
+			token,
+			m.signature_stamp_upload_failed()
+		);
+		if (token === uploadToken) uploadPending = false;
+		if (assetRef === null || token !== uploadToken || !open) return;
+		committedKind = 'stamp';
+		committedStampSubMode = stampSubMode;
+		committedStampText = stampSubMode === 'generate' ? stampText.trim() : '';
+		value = assetRef;
+		clearUploadedStamp();
+		open = false;
 	}
 </script>
 
@@ -301,6 +544,7 @@
 					<Tabs.List>
 						<Tabs.Trigger value="type">{m.signature_canvas_tab_type()}</Tabs.Trigger>
 						<Tabs.Trigger value="draw">{m.signature_canvas_tab_draw()}</Tabs.Trigger>
+						<Tabs.Trigger value="stamp">{m.signature_canvas_tab_stamp()}</Tabs.Trigger>
 					</Tabs.List>
 					<Tabs.Content value="type">
 						<Field.Field>
@@ -364,6 +608,158 @@
 								{/if}
 							</div>
 						</Field.Field>
+					</Tabs.Content>
+					<Tabs.Content value="stamp">
+						<div class="flex flex-col gap-4 pt-2">
+							<div class="inline-flex w-fit rounded-lg border bg-muted/40 p-0.5" role="group">
+								<Button
+									type="button"
+									size="sm"
+									variant={stampSubMode === 'generate' ? 'secondary' : 'ghost'}
+									aria-pressed={stampSubMode === 'generate'}
+									onclick={() => handleStampSubModeChange('generate')}
+									{disabled}
+								>
+									{m.signature_stamp_mode_generate()}
+								</Button>
+								<Button
+									type="button"
+									size="sm"
+									variant={stampSubMode === 'upload' ? 'secondary' : 'ghost'}
+									aria-pressed={stampSubMode === 'upload'}
+									onclick={() => handleStampSubModeChange('upload')}
+									{disabled}
+								>
+									{m.signature_stamp_mode_upload()}
+								</Button>
+							</div>
+
+							{#if stampSubMode === 'generate'}
+								<div class="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+									<div
+										class="flex size-36 shrink-0 items-center justify-center rounded-2xl border p-2"
+										style="background-image: conic-gradient(var(--muted) 90deg, var(--background) 90deg 180deg, var(--muted) 180deg 270deg, var(--background) 270deg); background-size: 16px 16px;"
+									>
+										<canvas
+											bind:this={stampCanvasElement}
+											width={STAMP_CANVAS_SIZE}
+											height={STAMP_CANVAS_SIZE}
+											aria-label={m.signature_stamp_preview_label()}
+											class="size-full object-contain"
+										></canvas>
+									</div>
+									<div class="flex w-full min-w-0 flex-1 flex-col gap-3">
+										<Field.Field data-invalid={uploadError ? true : undefined}>
+											<Field.FieldLabel for={`${id}-stamp-text`}>
+												{m.signature_stamp_text_label()}
+											</Field.FieldLabel>
+											<Input
+												id={`${id}-stamp-text`}
+												bind:value={stampText}
+												placeholder={m.signature_stamp_text_placeholder()}
+												maxlength={MAX_STAMP_TEXT_LENGTH}
+												oninput={handleStampTextInput}
+												{disabled}
+											/>
+											{#if uploadError}
+												<Field.FieldError>{uploadError}</Field.FieldError>
+											{:else if stampText.trim().length === 0}
+												<p class="text-sm text-muted-foreground">{m.signature_stamp_empty()}</p>
+											{/if}
+										</Field.Field>
+									</div>
+								</div>
+							{:else}
+								<Field.Field data-invalid={stampFileError || uploadError ? true : undefined}>
+									<input
+										id={`${id}-stamp-file`}
+										bind:this={stampFileInput}
+										type="file"
+										accept={STAMP_FILE_ACCEPT}
+										class="sr-only"
+										aria-label={m.signature_stamp_upload_label()}
+										onchange={(event) => void handleStampFileChange(event)}
+										{disabled}
+									/>
+
+									{#if uploadedPreview}
+										<div class="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+											<div
+												class="flex size-36 shrink-0 items-center justify-center rounded-2xl border p-2"
+												style="background-image: conic-gradient(var(--muted) 90deg, var(--background) 90deg 180deg, var(--muted) 180deg 270deg, var(--background) 270deg); background-size: 16px 16px;"
+											>
+												<canvas
+													bind:this={uploadCanvasElement}
+													aria-label={m.signature_stamp_preview_label()}
+													class="max-h-full max-w-full object-contain"
+												></canvas>
+											</div>
+											<div class="flex flex-1 flex-col gap-3">
+												<label class="flex cursor-pointer items-center gap-2 text-sm">
+													<Checkbox
+														id={`${id}-stamp-white-bg`}
+														checked={removeWhiteBackground}
+														{disabled}
+														onCheckedChange={(checked) =>
+															void handleRemoveWhiteBgChange(checked === true)}
+													/>
+													<span>{m.signature_stamp_remove_white_bg()}</span>
+												</label>
+												<div class="flex flex-wrap items-center gap-2">
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														onclick={() => stampFileInput?.click()}
+														{disabled}
+													>
+														{m.signature_stamp_upload_replace()}
+													</Button>
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														onclick={clearStampUpload}
+														{disabled}
+													>
+														{m.signature_canvas_clear()}
+													</Button>
+												</div>
+											</div>
+										</div>
+									{:else}
+										<div
+											class="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed bg-muted/20 px-4 py-8 text-center"
+										>
+											<IconUpload class="size-5 text-muted-foreground" />
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												onclick={() => stampFileInput?.click()}
+												{disabled}
+											>
+												{m.signature_stamp_upload_label()}
+											</Button>
+											<span class="text-xs text-muted-foreground">
+												{m.signature_stamp_upload_empty()}
+											</span>
+											{#if isSignatureAssetRef(committedAssetRef)}
+												<span class="text-sm text-muted-foreground">
+													{m.signature_stamp_uploaded_ready()}
+												</span>
+											{/if}
+										</div>
+									{/if}
+
+									{#if stampFileError}
+										<Field.FieldError>{stampFileError}</Field.FieldError>
+									{:else if uploadError}
+										<Field.FieldError>{uploadError}</Field.FieldError>
+									{/if}
+								</Field.Field>
+							{/if}
+						</div>
 					</Tabs.Content>
 				</Tabs.Root>
 			</Field.Field>

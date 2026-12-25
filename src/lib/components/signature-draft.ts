@@ -1,6 +1,6 @@
 import { SIGNATURE_ASSET_REF_PREFIX } from '$lib/application/documents/signature-asset';
 
-export type SignatureMode = 'type' | 'draw';
+export type SignatureMode = 'type' | 'draw' | 'stamp';
 
 export interface SignatureDraft {
 	mode: SignatureMode;

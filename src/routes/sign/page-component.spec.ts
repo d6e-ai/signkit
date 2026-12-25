@@ -433,7 +433,22 @@ describe('recipient signing page', () => {
 			expect(messages.signature_dialog_close).toBeTruthy();
 			expect(messages.signature_canvas_tab_type).toBeTruthy();
 			expect(messages.signature_canvas_tab_draw).toBeTruthy();
+			expect(messages.signature_canvas_tab_stamp).toBeTruthy();
 			expect(messages.signature_canvas_drawn).toBeTruthy();
+			expect(messages.signature_trigger_stamp).toBeTruthy();
+			expect(messages.signature_stamp_mode_generate).toBeTruthy();
+			expect(messages.signature_stamp_mode_upload).toBeTruthy();
+			expect(messages.signature_stamp_text_label).toBeTruthy();
+			expect(messages.signature_stamp_upload_label).toBeTruthy();
+			expect(messages.signature_stamp_remove_white_bg).toBeTruthy();
+			expect(messages.signature_stamp_upload_failed).toBeTruthy();
+		}
+		expect(en.signature_canvas_tab_stamp).toBe('Stamp');
+		expect(ja.signature_canvas_tab_stamp).toBe('印鑑');
+		for (const [key, value] of Object.entries(ja)) {
+			if (key.startsWith('signature_stamp_') || key === 'signature_dialog_description') {
+				expect(value).not.toMatch(/[（）]/);
+			}
 		}
 		expect(en.signature_dialog_close).toBe('Close');
 		expect(ja.signature_dialog_close).toBe('閉じる');

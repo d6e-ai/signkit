@@ -8,6 +8,7 @@ const secondAssetRef = `${SIGNATURE_ASSET_REF_PREFIX}${'b'.repeat(64)}`;
 
 interface FetchRecorder {
 	calls: number;
+	bodies: Uint8Array[];
 	restore(): void;
 }
 
@@ -16,12 +17,16 @@ function recordFetch(respond: (call: number) => Promise<Response>): FetchRecorde
 	const original = window.fetch;
 	const recorder: FetchRecorder = {
 		calls: 0,
+		bodies: [],
 		restore: (): void => {
 			window.fetch = original;
 		}
 	};
-	window.fetch = (async (): Promise<Response> => {
+	window.fetch = (async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 		recorder.calls += 1;
+		if (init?.body instanceof Uint8Array) {
+			recorder.bodies.push(new Uint8Array(init.body));
+		}
 		return respond(recorder.calls);
 	}) as typeof fetch;
 	return recorder;
@@ -295,6 +300,181 @@ test('switching modes after drawing abandons the drawing rather than uploading i
 
 		expect(recorder.calls).toBe(0);
 		expect(screen.getByTestId('committed-signature').element().textContent).toBe('Alex Rivera');
+	} finally {
+		recorder.restore();
+	}
+});
+
+async function makeSealPngFile(options: {
+	size: number;
+	whiteBackground: boolean;
+	name?: string;
+}): Promise<File> {
+	const canvas: HTMLCanvasElement = document.createElement('canvas');
+	canvas.width = options.size;
+	canvas.height = options.size;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) throw new Error('2d context unavailable');
+	if (options.whiteBackground) {
+		ctx.fillStyle = '#ffffff';
+		ctx.fillRect(0, 0, options.size, options.size);
+	}
+	ctx.fillStyle = '#c82820';
+	ctx.fillRect(
+		Math.round(options.size * 0.25),
+		Math.round(options.size * 0.25),
+		Math.round(options.size * 0.5),
+		Math.round(options.size * 0.5)
+	);
+	const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+	if (!blob) throw new Error('could not create png fixture');
+	return new File([blob], options.name ?? 'seal.png', { type: 'image/png' });
+}
+
+test('generates a vermilion circular hanko from the signer surname and uploads PNG only on confirm', async () => {
+	const recorder = recordFetch(async (call) =>
+		jsonResponse(call === 1 ? assetRef : secondAssetRef)
+	);
+	try {
+		const screen = await render(SignatureCanvasTestHost, { recipientName: '柳澤 賢仁' });
+		await screen.getByRole('button', { name: 'Add signature' }).click();
+		await screen.getByRole('tab', { name: 'Stamp' }).click();
+
+		const input = screen.getByLabelText('Name on seal');
+		await expect.element(input).toHaveValue('柳澤');
+		expect(recorder.calls).toBe(0);
+
+		const preview = screen.getByLabelText('Stamp preview').element() as HTMLCanvasElement;
+		expect(preview.width).toBe(256);
+		expect(preview.height).toBe(256);
+
+		// Wait one frame for the effect to paint the vermilion seal over a transparent background.
+		await expect
+			.poll(() => {
+				const ctx = preview.getContext('2d');
+				if (!ctx) return { cornerAlpha: -1, redPixels: 0 };
+				const data = ctx.getImageData(0, 0, preview.width, preview.height).data;
+				let redPixels = 0;
+				for (let offset = 0; offset < data.length; offset += 4) {
+					if (data[offset + 3] > 200 && data[offset] > 160 && data[offset + 1] < 80) {
+						redPixels += 1;
+					}
+				}
+				return { cornerAlpha: data[3], redPixels };
+			})
+			.toEqual({ cornerAlpha: 0, redPixels: expect.any(Number) });
+
+		const ctx = preview.getContext('2d')!;
+		const pixels = ctx.getImageData(0, 0, preview.width, preview.height).data;
+		let redPixels = 0;
+		for (let offset = 0; offset < pixels.length; offset += 4) {
+			if (pixels[offset + 3] > 200 && pixels[offset] > 160 && pixels[offset + 1] < 80) {
+				redPixels += 1;
+			}
+		}
+		expect(redPixels).toBeGreaterThan(500);
+
+		// Clearing the seal text disables confirmation.
+		await input.fill('   ');
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeDisabled();
+
+		await input.fill('柳澤');
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeEnabled();
+		await screen.getByRole('button', { name: 'Use this signature' }).click();
+
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+		expect(recorder.calls).toBe(1);
+		expect(recorder.bodies).toHaveLength(1);
+		// PNG magic header + bounded under 64 KiB
+		expect([...recorder.bodies[0].slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+		expect(recorder.bodies[0].byteLength).toBeLessThanOrEqual(64 * 1024);
+		expect(screen.getByTestId('committed-signature').element().textContent).toBe(assetRef);
+
+		// Reopening and confirming unchanged stamp reuses the asset without a second upload.
+		await screen.getByRole('button', { name: 'Stamp applied' }).click();
+		await expect
+			.element(screen.getByRole('tab', { name: 'Stamp' }))
+			.toHaveAttribute('aria-selected', 'true');
+		await expect.element(screen.getByLabelText('Name on seal')).toHaveValue('柳澤');
+		await screen.getByRole('button', { name: 'Use this signature' }).click();
+		expect(recorder.calls).toBe(1);
+		expect(screen.getByTestId('committed-signature').element().textContent).toBe(assetRef);
+
+		// Editing the seal text discards the cached asset and uploads fresh bytes.
+		await screen.getByRole('button', { name: 'Stamp applied' }).click();
+		await screen.getByLabelText('Name on seal').fill('佐藤');
+		await screen.getByRole('button', { name: 'Use this signature' }).click();
+		await expect.element(screen.getByRole('dialog')).not.toBeInTheDocument();
+		expect(recorder.calls).toBe(2);
+		expect(screen.getByTestId('committed-signature').element().textContent).toBe(secondAssetRef);
+	} finally {
+		recorder.restore();
+	}
+});
+
+test('uploads a custom seal image with automatic white-background transparency and validates bad types', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	try {
+		const screen = await render(SignatureCanvasTestHost, { recipientName: 'Alex Rivera' });
+		await screen.getByRole('button', { name: 'Add signature' }).click();
+		await screen.getByRole('tab', { name: 'Stamp' }).click();
+		await screen.getByRole('button', { name: 'Upload image' }).click();
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeDisabled();
+
+		const fileInput = screen.getByLabelText('Select seal image').element() as HTMLInputElement;
+
+		// Reject unsupported SVG type before any upload happens.
+		const badTransfer = new DataTransfer();
+		badTransfer.items.add(new File(['<svg/>'], 'seal.svg', { type: 'image/svg+xml' }));
+		fileInput.files = badTransfer.files;
+		fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+		await expect
+			.element(screen.getByRole('alert'))
+			.toHaveTextContent('Select a PNG, JPEG, or WebP image.');
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeDisabled();
+		expect(recorder.calls).toBe(0);
+
+		// Upload an opaque white-background seal PNG -> auto-enables white transparency knockout.
+		const sealFile = await makeSealPngFile({ size: 320, whiteBackground: true });
+		const goodTransfer = new DataTransfer();
+		goodTransfer.items.add(sealFile);
+		fileInput.files = goodTransfer.files;
+		fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+		const preview = screen.getByLabelText('Stamp preview');
+		await expect.element(preview).toBeVisible();
+		const checkbox = screen.getByRole('checkbox', { name: 'Make white background transparent' });
+		await expect.element(checkbox).toBeChecked();
+
+		const previewCanvas = preview.element() as HTMLCanvasElement;
+		expect(previewCanvas.width).toBe(256);
+		expect(previewCanvas.height).toBe(256);
+		await expect
+			.poll(() => previewCanvas.getContext('2d')!.getImageData(0, 0, 1, 1).data[3])
+			.toBe(0);
+
+		// Toggling transparency off restores opaque white corner.
+		await checkbox.click();
+		await expect
+			.poll(() => previewCanvas.getContext('2d')!.getImageData(0, 0, 1, 1).data[3])
+			.toBe(255);
+
+		// Clearing resets preview and disables confirm.
+		await screen.getByRole('button', { name: 'Clear' }).click();
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeDisabled();
+
+		// Re-select and confirm upload.
+		const confirmTransfer = new DataTransfer();
+		confirmTransfer.items.add(sealFile);
+		fileInput.files = confirmTransfer.files;
+		fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+		await expect.element(screen.getByRole('button', { name: 'Use this signature' })).toBeEnabled();
+		expect(recorder.calls).toBe(0);
+
+		await screen.getByRole('button', { name: 'Use this signature' }).click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+		expect(recorder.calls).toBe(1);
+		expect(screen.getByTestId('committed-signature').element().textContent).toBe(assetRef);
 	} finally {
 		recorder.restore();
 	}
