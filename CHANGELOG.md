@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- "Make white background transparent" in the "Stamp" tab of the signing dialog now also clears the paper of a seal photographed on grey, yellowish, or unevenly lit paper, and is ticked for such a photo as it is for a white scan. Such a photo used to keep its paper, which covered the text beneath it in the executed PDF. White scans, transparent PNGs, and images with the option off give the same result as before, and a photo whose paper cannot be told apart from the seal is left as it is. The correction happens in the browser; the API and the stored image format are unchanged ([#358](https://github.com/d6e-ai/signkit/pull/358)).
+
 ## [1.3.0] - 2026-12-25
 
 SignKit 1.3.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
