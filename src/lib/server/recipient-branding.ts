@@ -20,7 +20,8 @@ import { serverClientCredentials, type ServerClientCredentials } from './d6e-aut
  *   and treat any 3xx as a failure, so neither credentials nor requests ever
  *   reach a redirect target. (Cloudflare Workers rejects `redirect: 'error'`
  *   before sending the request.) Logo image fetches send no credentials.
- * - Bounded latency and memory: short timeout, capped response bodies, LRU
+ * - Bounded latency and memory: short timeouts on upstream fetches and on edge
+ *   cache reads (an overdue read counts as a miss), capped response bodies, LRU
  *   caches storing plain data values only (never request-bound Promises, to
  *   stay safe on Cloudflare Workers), generation tracking so an in-flight
  *   refresh cannot repopulate caches after a 401/403 revocation, newest-wins
@@ -37,6 +38,14 @@ import { serverClientCredentials, type ServerClientCredentials } from './d6e-aut
 export const BRANDING_PATH: string = '/api/v1/console/server-branding';
 export const BRANDING_LOGO_ROUTE_PATH: string = '/branding/logo';
 export const BRANDING_TIMEOUT_MS: number = 1_500;
+/**
+ * Longest one edge cache read, lookup and body together, may hold up a
+ * response. Far above a normal read, which stays inside one data center, and
+ * well below the upstream timeout: past this point, asking upstream is the
+ * better use of the visitor's time. Added to `BRANDING_TIMEOUT_MS` once for a
+ * page and twice for the logo route, that is 2 and 4 seconds at worst.
+ */
+export const BRANDING_EDGE_CACHE_TIMEOUT_MS: number = 500;
 export const MAX_BRANDING_RESPONSE_BYTES: number = 16 * 1024;
 export const MAX_BRANDING_LOGO_BYTES: number = 256 * 1024;
 export const BRANDING_FRESH_TTL_MS: number = 5 * 60 * 1000;
@@ -634,52 +643,99 @@ async function readBrandingEdgeCache(
 	request: Request,
 	baseOrigin: string
 ): Promise<CachedBrandingRecord | null> {
-	try {
-		const response: Response | undefined = await cache.match(request);
-		if (response === undefined) return null;
-		const parsed: unknown = await response.json();
-		if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-		const record = parsed as Record<string, unknown>;
-		if (typeof record.cachedAt !== 'number' || !Number.isFinite(record.cachedAt)) return null;
-		if (record.branding === null) {
-			return { branding: null, cachedAt: record.cachedAt };
+	return readEdgeCache(
+		'recipient_branding_edge_cache_timeout',
+		cache,
+		request,
+		async (response: Response): Promise<CachedBrandingRecord | null> => {
+			const parsed: unknown = await response.json();
+			if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+			const record = parsed as Record<string, unknown>;
+			if (typeof record.cachedAt !== 'number' || !Number.isFinite(record.cachedAt)) return null;
+			if (record.branding === null) {
+				return { branding: null, cachedAt: record.cachedAt };
+			}
+			if (typeof record.branding !== 'object' || Array.isArray(record.branding)) return null;
+			const storedBranding = record.branding as Record<string, unknown>;
+			const validated: ParseRecipientBrandingResult = parseRecipientBrandingPayload(
+				{
+					brandName: storedBranding.name,
+					logoUrl: storedBranding.logoUrl
+				},
+				baseOrigin
+			);
+			if (!validated.ok) return null;
+			return { branding: validated.branding, cachedAt: record.cachedAt };
 		}
-		if (typeof record.branding !== 'object' || Array.isArray(record.branding)) return null;
-		const storedBranding = record.branding as Record<string, unknown>;
-		const validated: ParseRecipientBrandingResult = parseRecipientBrandingPayload(
-			{
-				brandName: storedBranding.name,
-				logoUrl: storedBranding.logoUrl
-			},
-			baseOrigin
-		);
-		if (!validated.ok) return null;
-		return { branding: validated.branding, cachedAt: record.cachedAt };
-	} catch {
-		return null;
-	}
+	);
 }
 
 async function readLogoEdgeCache(cache: Cache, request: Request): Promise<CachedLogoRecord | null> {
-	try {
+	return readEdgeCache(
+		'recipient_branding_logo_edge_cache_timeout',
+		cache,
+		request,
+		async (response: Response): Promise<CachedLogoRecord | null> => {
+			const cachedAtRaw: string | null = response.headers.get(EDGE_CACHED_AT_HEADER);
+			const cachedAt: number = cachedAtRaw === null ? Number.NaN : Number(cachedAtRaw);
+			if (!Number.isFinite(cachedAt)) return null;
+			if (response.headers.has(EDGE_LOGO_ABSENT_HEADER)) {
+				// The headers are the whole record, so a slow body must not hide a removal.
+				void response.body?.cancel().catch((): void => undefined);
+				return { asset: null, cachedAt };
+			}
+			const contentType: string | null = normalizeAllowedLogoContentType(
+				response.headers.get('content-type')
+			);
+			if (contentType === null) return null;
+			const bytes: Uint8Array | null = await readBoundedBytes(response, MAX_BRANDING_LOGO_BYTES);
+			if (bytes === null || bytes.byteLength === 0) return null;
+			return { asset: { bytes, contentType }, cachedAt };
+		}
+	);
+}
+
+/**
+ * Runs one edge cache read, from the lookup to the last body byte. A read that
+ * fails, or is not done within `BRANDING_EDGE_CACHE_TIMEOUT_MS`, is a miss.
+ *
+ * The Cache API accepts neither a timeout nor an abort signal, so an overdue
+ * read is left to the runtime, which drops it when the request ends. Whatever
+ * it still delivers is discarded here and never reaches the memory cache, so it
+ * cannot replace a newer record.
+ */
+async function readEdgeCache<T>(
+	timeoutEvent: string,
+	cache: Cache,
+	request: Request,
+	decode: (response: Response) => Promise<T | null>
+): Promise<T | null> {
+	let overdue: boolean = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline: Promise<null> = new Promise<null>((resolve): void => {
+		timer = setTimeout((): void => {
+			overdue = true;
+			console.warn(JSON.stringify({ event: timeoutEvent }));
+			resolve(null);
+		}, BRANDING_EDGE_CACHE_TIMEOUT_MS);
+	});
+	const read = async (): Promise<T | null> => {
 		const response: Response | undefined = await cache.match(request);
 		if (response === undefined) return null;
-		const cachedAtRaw: string | null = response.headers.get(EDGE_CACHED_AT_HEADER);
-		const cachedAt: number = cachedAtRaw === null ? Number.NaN : Number(cachedAtRaw);
-		if (!Number.isFinite(cachedAt)) return null;
-		if (response.headers.has(EDGE_LOGO_ABSENT_HEADER)) {
-			await response.body?.cancel().catch((): void => undefined);
-			return { asset: null, cachedAt };
+		if (overdue) {
+			// Nobody reads this body any more: free it instead of buffering it.
+			await response.body?.cancel();
+			return null;
 		}
-		const contentType: string | null = normalizeAllowedLogoContentType(
-			response.headers.get('content-type')
-		);
-		if (contentType === null) return null;
-		const bytes: Uint8Array | null = await readBoundedBytes(response, MAX_BRANDING_LOGO_BYTES);
-		if (bytes === null || bytes.byteLength === 0) return null;
-		return { asset: { bytes, contentType }, cachedAt };
+		return decode(response);
+	};
+	try {
+		// The race also handles a rejection that arrives after the deadline.
+		return await Promise.race([read(), deadline]);
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
