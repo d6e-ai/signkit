@@ -215,6 +215,7 @@ async function eligibleClaim(
 			recipientName: 'Alex',
 			recipientLocale: 'en',
 			recipientStatus: 'pending',
+			linkReplacedAfterOpening: false,
 			envelopeTitle: 'Service Agreement',
 			envelopeStatus: 'sent',
 			capabilityHash,
@@ -799,6 +800,47 @@ describe('InvitationDeliveryService', () => {
 			'<01900000-0000-7000-8000-000000000001@email.cloudflare.net>'
 		);
 		expect(store.failures).toHaveLength(0);
+	});
+
+	it('mails a link that replaced the one a viewed recipient opened, and no other changed recipient', async () => {
+		const replacement = await eligibleClaim({
+			recipientStatus: 'viewed',
+			linkReplacedAfterOpening: true
+		});
+		const declined = await eligibleClaim({
+			deliveryId: 'delivery-2',
+			recipientStatus: 'declined',
+			linkReplacedAfterOpening: true
+		});
+		const completed = await eligibleClaim({
+			deliveryId: 'delivery-3',
+			recipientStatus: 'completed',
+			linkReplacedAfterOpening: true
+		});
+		const store: FakeStore = new FakeStore();
+		store.rows = [replacement.claim, declined.claim, completed.claim];
+		const mail: FakeMail = new FakeMail();
+
+		const result = await service(
+			store,
+			new FakeOpener(replacement.token),
+			mail
+		).deliverPendingInvitations();
+
+		expect(result.outcomes).toEqual([
+			{ deliveryId: 'delivery-1', outcome: 'delivered' },
+			{
+				deliveryId: 'delivery-2',
+				outcome: 'integrity_failed',
+				errorCode: 'recipient_not_active'
+			},
+			{
+				deliveryId: 'delivery-3',
+				outcome: 'integrity_failed',
+				errorCode: 'recipient_not_active'
+			}
+		]);
+		expect(mail.messages).toHaveLength(1);
 	});
 
 	it('rejects viewed recipients and reserved expiry mismatches before opening ciphertext', async () => {

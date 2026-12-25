@@ -158,6 +158,14 @@ new capability rather than mutating or deleting the prior row; delivered and
 already-permanent-failure evidence on earlier rows remains exactly as retained today. Distinct
 invitation issuances remain an ordered sequence of outbox rows, never one mutable slot.
 
+The delivery worker mails a row only while its recipient still needs that link. A `pending` recipient
+does. A `viewed` recipient does only when the capability recorded in `recipient_viewed_command` is not
+the one in the row: a viewed recipient's capability changes only by reissue, so the row carries the
+replacement for a link that no longer resolves. The invitation the recipient opened the request with,
+including one whose retry is still due, is refused as `delivery_not_eligible`. The worker applies this
+rule when it claims a row, when it scrubs rows that can no longer be sent, and again just before it
+sends. A row that was already refused is never sent later; a new reissue replaces it.
+
 Issuance lineage, the reissue command, append-only delivery history, and view continuation are one
 atomic feature boundary with D1/PostgreSQL parity tests.
 
@@ -174,6 +182,10 @@ atomic feature boundary with D1/PostgreSQL parity tests.
   `sent` or `in_progress`, is accepted; reissuing a recipient inside an envelope-terminal `expired`,
   `voided`, or `completed` state, or a `declined` or `completed` recipient, is rejected without
   mutation.
+- Reissuing a `viewed` recipient leaves the recipient `viewed` and mails the replacement link once,
+  with the ordinary retries and attempt limit. The invitation they opened the request with is not
+  mailed again, and neither is any row once the recipient or the envelope is terminal, the capability
+  has expired, or a newer reissue has superseded it.
 - Reissuing a `pending` recipient in a later, not-yet-released routing group —
   `recipient.capability_expires_at` still `NULL` and its outbox row still `blocked` — is rejected
   without mutation regardless of envelope state; only the normal routing-release transition

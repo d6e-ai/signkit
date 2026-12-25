@@ -25,6 +25,12 @@ export interface ClaimedInvitationDelivery {
 	recipientName: string;
 	recipientLocale: RecipientLocale;
 	recipientStatus: RecipientStatus;
+	/**
+	 * True only when the recipient opened the request through another link than the one in this
+	 * mail. An opened recipient's link changes only by reissue, so this is what separates the
+	 * replacement they still need from the invitation they already used.
+	 */
+	linkReplacedAfterOpening: boolean;
 	envelopeTitle: string;
 	envelopeStatus: EnvelopeStatus;
 	capabilityHash: string;

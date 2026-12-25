@@ -34,6 +34,7 @@ interface ClaimCandidateRow {
 	recipientName: string;
 	recipientLocale: RecipientLocale;
 	recipientStatus: RecipientStatus;
+	linkReplacedAfterOpening: boolean;
 	recipientCapabilityExpiresAt: Date | string | null;
 	recipientCapabilityRevokedAt: Date | string | null;
 	envelopeTitle: string;
@@ -71,7 +72,10 @@ export class PostgresDeliveryOutboxStore implements DeliveryOutboxStore {
 							)
 							AND NOT (
 								envelope.status IN ('sent', 'in_progress')
-								AND recipient.status = 'pending'
+								AND (recipient.status = 'pending' OR (recipient.status = 'viewed' AND EXISTS (
+									SELECT 1 FROM recipient_viewed_command viewed
+									WHERE viewed.recipient_id = recipient.id
+										AND viewed.capability_hash <> delivery.capability_hash)))
 								AND recipient.role IN ('signer', 'approver', 'viewer')
 								AND recipient.capability_revoked_at IS NULL
 								AND recipient.capability_hash = delivery.capability_hash
@@ -112,6 +116,11 @@ export class PostgresDeliveryOutboxStore implements DeliveryOutboxStore {
 						recipient.name AS "recipientName",
 						recipient.locale AS "recipientLocale",
 						recipient.status AS "recipientStatus",
+						EXISTS (
+							SELECT 1 FROM recipient_viewed_command viewed
+							WHERE viewed.recipient_id = recipient.id
+								AND viewed.capability_hash <> delivery.capability_hash
+						) AS "linkReplacedAfterOpening",
 						recipient.capability_expires_at AS "recipientCapabilityExpiresAt",
 						recipient.capability_revoked_at AS "recipientCapabilityRevokedAt",
 						envelope.title AS "envelopeTitle",
@@ -130,7 +139,10 @@ export class PostgresDeliveryOutboxStore implements DeliveryOutboxStore {
 								AND delivery.locked_at < ${command.staleBefore}::timestamptz)
 						)
 						AND envelope.status IN ('sent', 'in_progress')
-						AND recipient.status = 'pending'
+						AND (recipient.status = 'pending' OR (recipient.status = 'viewed' AND EXISTS (
+							SELECT 1 FROM recipient_viewed_command viewed
+							WHERE viewed.recipient_id = recipient.id
+								AND viewed.capability_hash <> delivery.capability_hash)))
 						AND recipient.role IN ('signer', 'approver', 'viewer')
 						AND recipient.capability_revoked_at IS NULL
 						AND recipient.capability_expires_at IS NOT NULL
@@ -182,6 +194,11 @@ export class PostgresDeliveryOutboxStore implements DeliveryOutboxStore {
 				recipient.name AS "recipientName",
 				recipient.locale AS "recipientLocale",
 				recipient.status AS "recipientStatus",
+				EXISTS (
+					SELECT 1 FROM recipient_viewed_command viewed
+					WHERE viewed.recipient_id = recipient.id
+						AND viewed.capability_hash <> delivery.capability_hash
+				) AS "linkReplacedAfterOpening",
 				recipient.capability_expires_at AS "recipientCapabilityExpiresAt",
 				recipient.capability_revoked_at AS "recipientCapabilityRevokedAt",
 				envelope.title AS "envelopeTitle",
@@ -301,6 +318,7 @@ function toClaimedDelivery(
 		recipientName: row.recipientName,
 		recipientLocale: row.recipientLocale,
 		recipientStatus: row.recipientStatus,
+		linkReplacedAfterOpening: row.linkReplacedAfterOpening,
 		envelopeTitle: row.envelopeTitle,
 		envelopeStatus: row.envelopeStatus,
 		capabilityHash: row.capabilityHash,
