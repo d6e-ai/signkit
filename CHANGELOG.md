@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/v1/envelopes/{envelopeId}/deliveries` now says why an email was not delivered: `errorCode` names the latest failure or the reason the delivery was called off, and `retryable` says whether it is tried again. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
+### Changed
+
+- Sending an envelope or reissuing a link now emails up to five recipients right away instead of waiting for the next scheduled run, which still sends the rest and every retry. A server invitation that D6E Auth could not take is retried right away in the same way ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+- On Cloudflare Workers, reaching the daily email limit is now recorded as `e_quota_exceeded` instead of `e_daily_limit_exceeded`. It is retried as before ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
 ## [1.2.0] - 2026-12-25
 
 SignKit 1.2.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.

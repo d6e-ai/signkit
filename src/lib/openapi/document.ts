@@ -912,7 +912,7 @@ const ENVELOPE_DELIVERY_ITEM: Record<string, unknown> = {
 			type: ['string', 'null'],
 			pattern: '^[a-z][a-z0-9_]{1,64}$',
 			description:
-				'Sanitized machine error code from the latest failed attempt (such as e_quota_exceeded, mail_rate_limited, delivery_attempts_exhausted, or recipient_rejected). Null before any failure and cleared once delivered; never contains raw provider messages or credentials.'
+				'Sanitized machine code for why this delivery has not been delivered. After a failed attempt it names the failure (such as e_quota_exceeded, mail_rate_limited, delivery_attempts_exhausted, or recipient_rejected). When SignKit called the delivery off, possibly before any attempt, it names the reason and retryable is false: envelope_terminal (the envelope was completed, declined, voided, or expired), capability_superseded (a newer link replaced this one), or delivery_not_eligible (when the delivery was due, the link had expired or been revoked, or the recipient no longer needed it). Null until a failure or cancellation and cleared once delivered; never contains raw provider messages or credentials.'
 		}
 	}
 };
@@ -2310,7 +2310,7 @@ export function openApiDocument(): Record<string, unknown> {
 					summary: 'Read invitation delivery status',
 					operationId: 'getEnvelopeDeliveries',
 					description:
-						'Safe invitation delivery status read: recipient ID, role, routing order, delivery status, retryable flag, attempts, schedule/delivery timestamps, and sanitized errorCode (null before any failure and cleared once delivered). Never exposes recipient PII, capability tokens, provider response bodies, or internal outbox IDs.',
+						'Safe invitation delivery status read: recipient ID, role, routing order, delivery status, retryable flag, attempts, schedule/delivery timestamps, and sanitized errorCode (the latest failure or the reason the delivery was called off; null until then and cleared once delivered). Never exposes recipient PII, capability tokens, provider response bodies, or internal outbox IDs.',
 					tags: ['Envelopes'],
 					parameters: [envelopeIdParam],
 					responses: jsonResponse('200', 'Delivery status', {

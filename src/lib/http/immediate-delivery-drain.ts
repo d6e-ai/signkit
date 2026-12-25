@@ -3,11 +3,15 @@ import type { InstanceInvitationDeliveryServiceResolver } from './instance-invit
 import { logMaintenanceOperationError } from '$lib/observability/maintenance-telemetry';
 
 /**
- * Bounded batch size for immediate post-command best-effort drains.
- * Keeps post-request work small while still clearing typical multi-recipient
- * envelopes in a single pass; any remainder is picked up by the scheduled cron.
+ * Rows one immediate post-command drain may claim. Workers cancel `waitUntil`
+ * work 30 seconds after the response, and one slow provider call can use most
+ * of that (the Cloudflare REST call alone may take 20), so there is time for a
+ * single round of concurrent sends. This must not exceed the concurrency of
+ * the delivery services: a row claimed for a second round could be cut off
+ * mid-send and, once its lease expired, be sent twice. Rows left unclaimed
+ * stay due for the scheduled cron.
  */
-export const IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT: number = 10;
+export const IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT: number = 5;
 
 /**
  * Runs a best-effort background task without failing or delaying the HTTP

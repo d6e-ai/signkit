@@ -164,6 +164,20 @@ describe('GET /api/v1/openapi.json', () => {
 				'errorCode'
 			])
 		);
+		const errorCodeDescription: string = (
+			deliveryItemSchema.properties.errorCode as { description: string }
+		).description;
+		for (const code of [
+			'e_quota_exceeded',
+			'mail_rate_limited',
+			'delivery_attempts_exhausted',
+			'recipient_rejected',
+			'envelope_terminal',
+			'capability_superseded',
+			'delivery_not_eligible'
+		]) {
+			expect(errorCodeDescription).toContain(code);
+		}
 		expect(deliveryItemSchema.properties).not.toHaveProperty('lastError');
 		expect(deliveryItemSchema.properties).not.toHaveProperty('deliveryId');
 		expect(

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InvitationDeliveryService } from '$lib/application/delivery/delivery-service';
-import type { InstanceInvitationDeliveryService } from '$lib/application/instance-invitations/instance-invitation-delivery-service';
+import { InstanceInvitationDeliveryService } from '$lib/application/instance-invitations/instance-invitation-delivery-service';
+import type { InstanceInvitationDeliveryStore } from '$lib/ports/instance-invitation-delivery-store';
+import type { InstanceInvitationDeliveryPayloadSealer } from '$lib/security/instance-invitation-delivery-payload';
 import {
 	IMMEDIATE_DELIVERY_DRAIN_BATCH_LIMIT,
 	scheduleBestEffortBackgroundTask,
@@ -124,6 +126,45 @@ describe('scheduleImmediateInvitationDeliveryDrain', () => {
 });
 
 describe('scheduleImmediateInstanceInvitationDeliveryDrain', () => {
+	it('works on every invitation it claims at once', async () => {
+		let claimed: number = 0;
+		let started: number = 0;
+		let release!: () => void;
+		const held: Promise<void> = new Promise((resolve) => {
+			release = resolve;
+		});
+		const store = {
+			claimPending: async ({ limit }: { limit: number }) => {
+				claimed = limit;
+				return Array.from({ length: limit }, (_, index: number) => ({
+					deliveryId: `delivery-${index}`
+				}));
+			},
+			readClaimed: async (): Promise<null> => {
+				started += 1;
+				await held;
+				return null;
+			}
+		} as unknown as InstanceInvitationDeliveryStore;
+		const service = new InstanceInvitationDeliveryService(
+			store,
+			{} as InstanceInvitationDeliveryPayloadSealer,
+			async () => 'sent'
+		);
+		const waitUntil = vi.fn();
+
+		scheduleImmediateInstanceInvitationDeliveryDrain(
+			{ context: { waitUntil } } as unknown as App.Platform,
+			async () => service
+		);
+		await vi.waitFor((): void => expect(started).toBeGreaterThan(0));
+		expect(started).toBe(claimed);
+
+		release();
+		await waitUntil.mock.calls[0][0];
+		expect(started).toBe(claimed);
+	});
+
 	it('drains a bounded batch via waitUntil and swallows errors without leaking messages', async () => {
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 		const deliverPending = vi.fn(async () => {

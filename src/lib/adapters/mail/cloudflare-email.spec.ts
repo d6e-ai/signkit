@@ -114,6 +114,21 @@ describe('Cloudflare email adapters', () => {
 		}
 	);
 
+	it('reports the documented daily-limit binding code as a retryable quota failure', async () => {
+		const sender = new CloudflareBindingMailSender({
+			send: async (): Promise<EmailSendResult> => {
+				throw Object.assign(new Error('Daily limit exceeded for recipient@example.com'), {
+					code: 'E_DAILY_LIMIT_EXCEEDED'
+				});
+			}
+		} as SendEmail);
+
+		const failure: unknown = await sender.send(message).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(MailDeliveryError);
+		expect(failure).toMatchObject({ code: 'e_quota_exceeded', retryable: true });
+		expect(String(failure)).not.toContain('recipient@example');
+	});
+
 	it('classifies Cloudflare over_quota and quota-exceeded binding errors safely without retaining provider messages', async () => {
 		const cases: unknown[] = [
 			{ over_quota: true, message: 'token=secret recipient@example.com' },

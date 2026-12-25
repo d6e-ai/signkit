@@ -160,6 +160,9 @@ function bindingErrorCode(error: unknown): string {
 }
 
 function bindingDeliveryCode(code: string): string {
+	// The binding's documented code for a reached daily sending quota. Report it
+	// under the one quota code this adapter uses for every other quota signal.
+	if (code === 'E_DAILY_LIMIT_EXCEEDED') return 'e_quota_exceeded';
 	return /^E_[A-Z0-9_]+$/.test(code) ? code.toLowerCase() : 'mail_binding_error';
 }
 
