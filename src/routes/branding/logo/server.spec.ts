@@ -8,6 +8,11 @@ import {
 	buildSameOriginLogoPath,
 	resetRecipientBrandingCacheForTests
 } from '$lib/server/recipient-branding';
+import {
+	settleAfterDeadlines,
+	unresponsiveEdgePlatform,
+	useDeadlineClock
+} from '$lib/server/edge-cache-deadline-test-support';
 import { GET } from './+server';
 
 function configure(): void {
@@ -19,8 +24,8 @@ function configure(): void {
 	});
 }
 
-function getLogo(path: string): Promise<Response> {
-	const event = { platform: undefined, url: new URL(path, 'https://sign.example.com') };
+function getLogo(path: string, platform?: unknown): Promise<Response> {
+	const event = { platform, url: new URL(path, 'https://sign.example.com') };
 	return Promise.resolve(GET(event as unknown as Parameters<typeof GET>[0]));
 }
 
@@ -29,6 +34,7 @@ afterEach((): void => {
 	resetRecipientBrandingCacheForTests();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 describe('GET /branding/logo', () => {
@@ -80,4 +86,31 @@ describe('GET /branding/logo', () => {
 			expect(mismatched.headers.get('cache-control')).toBe('no-store');
 		}
 	});
+
+	it.each([
+		// One deadline for the branding record and, if it names a logo, one for its bytes.
+		['serves the logo', 200, 200, 2],
+		['answers 404', 503, 404, 1]
+	])(
+		'%s when the edge cache never answers and upstream answers %i',
+		async (_name, upstreamStatus, expectedStatus, deadlines) => {
+			configure();
+			useDeadlineClock();
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (input: RequestInfo | URL) =>
+					String(input).endsWith(BRANDING_PATH)
+						? new Response(JSON.stringify({ brandName: 'Partner', logoUrl: '/assets/logo.png' }), {
+								status: upstreamStatus
+							})
+						: new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } })
+				)
+			);
+			const logo: Promise<Response> = getLogo(
+				await buildSameOriginLogoPath('https://auth.example.com/assets/logo.png'),
+				unresponsiveEdgePlatform()
+			);
+			expect((await settleAfterDeadlines(logo, deadlines)).status).toBe(expectedStatus);
+		}
+	);
 });

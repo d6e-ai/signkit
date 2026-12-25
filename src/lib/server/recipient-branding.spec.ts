@@ -17,6 +17,12 @@ import {
 	resolveRecipientBrandingForPage,
 	resolveRecipientBrandingLogo
 } from './recipient-branding';
+import {
+	never,
+	settleAfterDeadlines,
+	until,
+	useDeadlineClock
+} from './edge-cache-deadline-test-support';
 
 function configure(overrides: Record<string, string | undefined> = {}): void {
 	Object.assign(privateEnv, {
@@ -95,6 +101,15 @@ function deferredResponse(): {
 	return { promise, resolve, reject };
 }
 
+/** A body that delivers its first bytes and then never ends. */
+function stalledBody(firstBytes: string = '{'): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({
+		start(controller): void {
+			controller.enqueue(new TextEncoder().encode(firstBytes));
+		}
+	});
+}
+
 const httpServers: Server[] = [];
 
 async function listen(
@@ -115,6 +130,7 @@ afterEach(async (): Promise<void> => {
 	resetRecipientBrandingCacheForTests();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 describe('resolveRecipientBranding', () => {
@@ -861,5 +877,274 @@ describe('resolveRecipientBranding', () => {
 			expect(await resolveRecipientBrandingLogo({ platform, now: () => outageAt })).toBeNull();
 			expect(logoRequests).toBe(4);
 		}
+	});
+});
+
+describe('edge cache deadline', () => {
+	const LOGO_URL: string = 'https://cdn.example.com/partner.png';
+	const LOGO_BYTES: Uint8Array<ArrayBuffer> = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+	const BRANDING_TIMEOUT_EVENT: string = 'recipient_branding_edge_cache_timeout';
+	const LOGO_TIMEOUT_EVENT: string = 'recipient_branding_logo_edge_cache_timeout';
+
+	interface Upstream {
+		fetchMock: ReturnType<typeof vi.fn>;
+		down: boolean;
+		brandName: string;
+	}
+
+	function stubUpstream(): Upstream {
+		const upstream: Upstream = { fetchMock: vi.fn(), down: false, brandName: 'Partner' };
+		upstream.fetchMock.mockImplementation(async (input: RequestInfo | URL): Promise<Response> => {
+			if (upstream.down) return new Response(null, { status: 503 });
+			return String(input).endsWith(BRANDING_PATH)
+				? new Response(JSON.stringify({ brandName: upstream.brandName, logoUrl: LOGO_URL }))
+				: new Response(LOGO_BYTES, { headers: { 'content-type': 'image/png' } });
+		});
+		vi.stubGlobal('fetch', upstream.fetchMock);
+		return upstream;
+	}
+
+	const stalledReads: Record<string, () => Promise<Response>> = {
+		'the lookup never answers': never,
+		'the body never ends': async () =>
+			new Response(stalledBody(), {
+				headers: { 'content-type': 'image/png', 'x-signkit-cached-at': '1000' }
+			})
+	};
+
+	it.each(Object.entries(stalledReads))(
+		'answers pages from upstream when %s, and refills the edge cache',
+		async (_name, stalledRead) => {
+			configure();
+			const { events } = useDeadlineClock();
+			const upstream = stubUpstream();
+			const edge = createFakeEdgeCache();
+			edge.matchMock.mockImplementation(stalledRead);
+			const { platform, settle } = edgePlatform(edge);
+
+			const page = resolveRecipientBrandingForPage({ platform, now: () => 1_000 });
+			expect(await settleAfterDeadlines(page, 1)).toEqual({
+				name: 'Partner',
+				logoUrl: expect.stringMatching(/^\/branding\/logo\?v=[0-9a-f]{16}$/)
+			});
+			expect(events()).toEqual([BRANDING_TIMEOUT_EVENT]);
+			await settle();
+			expect(edge.store.size).toBe(1);
+
+			// The answer is in memory: the next view waits for neither cache nor upstream.
+			await resolveRecipientBrandingForPage({ platform, now: () => 2_000 });
+			expect(edge.matchMock).toHaveBeenCalledTimes(1);
+			expect(upstream.fetchMock).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it.each(Object.entries(stalledReads))(
+		'serves the logo after at most two deadlines when %s',
+		async (_name, stalledRead) => {
+			configure();
+			const { events } = useDeadlineClock();
+			stubUpstream();
+			const edge = createFakeEdgeCache();
+			edge.matchMock.mockImplementation(stalledRead);
+			const { platform, settle } = edgePlatform(edge);
+
+			const logo = resolveRecipientBrandingLogo({ platform, now: () => 1_000 });
+			expect((await settleAfterDeadlines(logo, 2))?.bytes).toEqual(LOGO_BYTES);
+			expect(events()).toEqual([BRANDING_TIMEOUT_EVENT, LOGO_TIMEOUT_EVENT]);
+			await settle();
+			expect(edge.store.size).toBe(2);
+		}
+	);
+
+	it('shows default branding when cache and upstream both fail, and waits again only after the retry delay', async () => {
+		configure();
+		useDeadlineClock();
+		const upstream = stubUpstream();
+		upstream.down = true;
+		const edge = createFakeEdgeCache();
+		edge.matchMock.mockImplementation(never);
+		const { platform } = edgePlatform(edge);
+
+		const first = resolveRecipientBrandingForPage({ platform, now: () => 1_000 });
+		expect(await settleAfterDeadlines(first, 1)).toBeNull();
+		const withinDelay: number = 1_000 + BRANDING_ERROR_RETRY_DELAY_MS - 1;
+		expect(await resolveRecipientBranding({ platform, now: () => withinDelay })).toBeNull();
+		expect(await resolveRecipientBrandingLogo({ platform, now: () => withinDelay })).toBeNull();
+		expect(edge.matchMock).toHaveBeenCalledTimes(1);
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(1);
+
+		// Both recover: branding is back on the first attempt after the delay.
+		upstream.down = false;
+		edge.matchMock.mockImplementation(async () => undefined);
+		expect((await resolveRecipientBranding({ platform, now: () => withinDelay + 1 }))?.name).toBe(
+			'Partner'
+		);
+	});
+
+	it('keeps stale branding and logo from memory when cache and upstream both fail', async () => {
+		configure();
+		useDeadlineClock();
+		const upstream = stubUpstream();
+		const edge = createFakeEdgeCache();
+		const { platform } = edgePlatform(edge);
+		await resolveRecipientBrandingLogo({ platform, now: () => 0 });
+
+		upstream.down = true;
+		edge.matchMock.mockImplementation(never);
+		const staleAt: number = BRANDING_FRESH_TTL_MS;
+		const logo = resolveRecipientBrandingLogo({ platform, now: () => staleAt });
+		expect((await settleAfterDeadlines(logo, 2))?.bytes).toEqual(LOGO_BYTES);
+		expect((await resolveRecipientBranding({ platform, now: () => staleAt }))?.name).toBe(
+			'Partner'
+		);
+	});
+
+	it('discards a lookup that succeeds after the deadline, without reading its body', async () => {
+		configure();
+		useDeadlineClock();
+		const upstream = stubUpstream();
+		upstream.brandName = 'New Brand';
+		const edge = createFakeEdgeCache();
+		const lookup = deferredResponse();
+		edge.matchMock.mockReturnValueOnce(lookup.promise);
+		const { platform, settle } = edgePlatform(edge);
+
+		const first = resolveRecipientBranding({ platform, now: () => 1_000 });
+		expect((await settleAfterDeadlines(first, 1))?.name).toBe('New Brand');
+		await settle();
+
+		// Claims to be newer than the answer already given, and must still not replace it.
+		const cancel = vi.fn();
+		const late: string = JSON.stringify({
+			branding: { name: 'Late Brand', logoUrl: null },
+			cachedAt: 1_500
+		});
+		const body = new ReadableStream<Uint8Array>({
+			start: (controller): void => controller.enqueue(new TextEncoder().encode(late)),
+			cancel
+		});
+		lookup.resolve(new Response(body));
+		await until(() => cancel.mock.calls.length === 1);
+		expect((await resolveRecipientBranding({ platform, now: () => 2_000 }))?.name).toBe(
+			'New Brand'
+		);
+		startColdIsolate();
+		expect((await resolveRecipientBranding({ platform, now: () => 2_000 }))?.name).toBe(
+			'New Brand'
+		);
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves no unhandled rejection when a read fails after the deadline', async () => {
+		configure();
+		useDeadlineClock();
+		stubUpstream();
+		const unhandled = vi.fn();
+		process.on('unhandledRejection', unhandled);
+		try {
+			const lookup = deferredResponse();
+			let failBody!: (error: Error) => void;
+			const failingBody = new ReadableStream<Uint8Array>({
+				start: (controller): void => {
+					failBody = (error): void => controller.error(error);
+				}
+			});
+			const lateBodyCancel = deferredResponse();
+			const uncancellableBody = new ReadableStream<Uint8Array>({
+				cancel: (): Promise<never> => Promise.reject(new Error('cancel failed'))
+			});
+			const cases: [() => Promise<Response>, () => void][] = [
+				[() => lookup.promise, () => lookup.reject(new Error('cache unavailable'))],
+				[async () => new Response(failingBody), () => failBody(new Error('connection lost'))],
+				[
+					() => lateBodyCancel.promise,
+					() => lateBodyCancel.resolve(new Response(uncancellableBody))
+				]
+			];
+			for (const [stalledRead, failLate] of cases) {
+				startColdIsolate();
+				const edge = createFakeEdgeCache();
+				edge.matchMock.mockImplementationOnce(stalledRead);
+				const { platform } = edgePlatform(edge);
+				const page = resolveRecipientBranding({ platform, now: () => 1_000 });
+				expect((await settleAfterDeadlines(page, 1))?.name).toBe('Partner');
+				failLate();
+				for (let turn: number = 0; turn < 5; turn += 1) {
+					await new Promise<void>((resolve) => setImmediate(resolve));
+				}
+			}
+			expect(unhandled).not.toHaveBeenCalled();
+		} finally {
+			process.off('unhandledRejection', unhandled);
+		}
+	});
+
+	it('does not serve branding revoked by a concurrent 401 while the lookup was stalled', async () => {
+		configure();
+		useDeadlineClock();
+		const upstream = stubUpstream();
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
+		await resolveRecipientBranding({ platform, now: () => 0 });
+		await settle();
+
+		const staleAt: number = BRANDING_FRESH_TTL_MS;
+		edge.matchMock.mockImplementationOnce(never);
+		const stalled = resolveRecipientBranding({ platform, now: () => staleAt });
+		await until(() => vi.getTimerCount() === 1);
+		upstream.fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		expect(await resolveRecipientBranding({ platform, now: () => staleAt + 1 })).toBeNull();
+		await settle();
+
+		expect(await settleAfterDeadlines(stalled, 1)).toBeNull();
+		await settle();
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(2);
+		expect(edge.store.size).toBe(0);
+	});
+
+	it('honours a removed logo even when the body of its record never ends', async () => {
+		configure();
+		const { events } = useDeadlineClock();
+		const upstream = stubUpstream();
+		const edge = createFakeEdgeCache();
+		const { platform } = edgePlatform(edge);
+		await resolveRecipientBrandingLogo({ platform, now: () => 0 });
+
+		// Another isolate recorded the removal; this one still holds the old image.
+		upstream.down = true;
+		const staleAt: number = BRANDING_FRESH_TTL_MS;
+		edge.matchMock.mockImplementation(async (request: Request): Promise<Response | undefined> =>
+			request.url.includes('/logo-v1/')
+				? new Response(new ReadableStream({ cancel: never }), {
+						headers: { 'x-signkit-cached-at': String(staleAt), 'x-signkit-logo-absent': '1' }
+					})
+				: undefined
+		);
+		expect(await resolveRecipientBrandingLogo({ platform, now: () => staleAt })).toBeNull();
+		expect(events()).not.toContain(LOGO_TIMEOUT_EVENT);
+	});
+
+	it('leaves no timer or log behind when the cache answers or fails in time', async () => {
+		configure();
+		const { events } = useDeadlineClock();
+		const upstream = stubUpstream();
+		const edge = createFakeEdgeCache();
+		const { platform, settle } = edgePlatform(edge);
+		const read = async (): Promise<void> => {
+			startColdIsolate();
+			const logo = await resolveRecipientBrandingLogo({ platform, now: () => 1_000 });
+			expect(logo?.bytes).toEqual(LOGO_BYTES);
+			expect(vi.getTimerCount()).toBe(0);
+			await settle();
+		};
+
+		await read(); // miss
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(2);
+		await read(); // hit
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(2);
+		edge.matchMock.mockRejectedValue(new Error('cache unavailable'));
+		await read(); // failure
+		expect(upstream.fetchMock).toHaveBeenCalledTimes(4);
+		expect(events()).toEqual([]);
 	});
 });
