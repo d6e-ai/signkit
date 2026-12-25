@@ -1,4 +1,5 @@
 import { validateSignaturePngBytes } from '$lib/application/documents/signature-asset';
+import { WHITE_BACKGROUND_LEVEL, whitenPhotographedPaper } from './signature-stamp-paper';
 
 /** Square pixel dimension for generated circular stamps; 256x256 fits well inside the 600x200 decode pixel budget. */
 export const STAMP_CANVAS_SIZE: number = 256;
@@ -24,6 +25,9 @@ export const ALLOWED_STAMP_IMAGE_MIME_TYPES: readonly string[] = [
 ];
 /** Opacity (of 255) below which ink would not be noticeable on the page. */
 const MIN_VISIBLE_ALPHA: number = 16;
+/** In a corrected photo, uneven paper can leave faint specks, so ink has to amount to more. */
+const MIN_VISIBLE_PHOTO_ALPHA: number = 128;
+const MIN_VISIBLE_PHOTO_SHARE: number = 0.001;
 
 export type StampSubMode = 'generate' | 'upload';
 
@@ -407,7 +411,7 @@ export function detectOpaqueWhiteBackground(
  * compression small and prevents white fringes when scaled.
  */
 export function applyWhiteBackgroundTransparency(rgba: Uint8ClampedArray): void {
-	const hardThreshold: number = 240;
+	const hardThreshold: number = WHITE_BACKGROUND_LEVEL;
 	const softThreshold: number = 210;
 	const span: number = hardThreshold - softThreshold;
 
@@ -441,9 +445,13 @@ export interface DecodedStampSource {
 }
 
 /** Reports whether any pixel would leave a noticeable mark on the page. */
-function hasVisiblePixel(rgba: Uint8ClampedArray): boolean {
+function hasVisibleInk(rgba: Uint8ClampedArray, isCorrectedPhoto: boolean): boolean {
+	const minAlpha: number = isCorrectedPhoto ? MIN_VISIBLE_PHOTO_ALPHA : MIN_VISIBLE_ALPHA;
+	const minPixels: number = isCorrectedPhoto ? (rgba.length / 4) * MIN_VISIBLE_PHOTO_SHARE : 1;
+	let pixels: number = 0;
 	for (let index: number = 3; index < rgba.length; index += 4) {
-		if (rgba[index] >= MIN_VISIBLE_ALPHA) return true;
+		if (rgba[index] >= minAlpha) pixels += 1;
+		if (pixels >= minPixels) return true;
 	}
 	return false;
 }
@@ -493,11 +501,9 @@ export async function decodeStampImageFile(file: File): Promise<DecodedStampSour
 	if (probeCtx) {
 		probeCtx.drawImage(source, 0, 0, probeDims.width, probeDims.height);
 		const pixels: ImageData = probeCtx.getImageData(0, 0, probeDims.width, probeDims.height);
-		hasOpaqueWhiteBackground = detectOpaqueWhiteBackground(
-			pixels.data,
-			probeDims.width,
-			probeDims.height
-		);
+		hasOpaqueWhiteBackground =
+			detectOpaqueWhiteBackground(pixels.data, probeDims.width, probeDims.height) ||
+			whitenPhotographedPaper(pixels.data, probeDims.width, probeDims.height);
 	}
 
 	return { source, width, height, hasOpaqueWhiteBackground, close };
@@ -525,6 +531,8 @@ export async function renderUploadedStampToPng(
 	decoded: DecodedStampSource,
 	options: { removeWhiteBackground: boolean }
 ): Promise<StampRenderResult> {
+	// A photo that is not corrected at the first size stays as it is at every size.
+	let isCorrectedPhoto: boolean = options.removeWhiteBackground;
 	for (const maxDimension of STAMP_UPLOAD_DIMENSION_STEPS) {
 		const dims = fitStampDimensions(decoded.width, decoded.height, maxDimension);
 		const canvas: HTMLCanvasElement = document.createElement('canvas');
@@ -536,10 +544,11 @@ export async function renderUploadedStampToPng(
 		ctx.drawImage(decoded.source, 0, 0, dims.width, dims.height);
 		const imageData: ImageData = ctx.getImageData(0, 0, dims.width, dims.height);
 		if (options.removeWhiteBackground) {
+			isCorrectedPhoto &&= whitenPhotographedPaper(imageData.data, dims.width, dims.height);
 			applyWhiteBackgroundTransparency(imageData.data);
 			ctx.putImageData(imageData, 0, 0);
 		}
-		if (!hasVisiblePixel(imageData.data)) return { ok: false, reason: 'blank' };
+		if (!hasVisibleInk(imageData.data, isCorrectedPhoto)) return { ok: false, reason: 'blank' };
 
 		const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
 		if (!blob) throw new Error('canvas produced no image data');

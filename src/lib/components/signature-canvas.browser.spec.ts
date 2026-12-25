@@ -624,6 +624,90 @@ test('a colourful image is shrunk until the signing server accepts it', async ()
 	}
 });
 
+/** A fictional round seal photographed on `paper`, lit from the top left. */
+async function sealPhotoFile(paper: string, ink: string): Promise<File> {
+	const size = 1200;
+	const canvas = document.createElement('canvas');
+	canvas.width = size;
+	canvas.height = size;
+	const ctx = canvas.getContext('2d')!;
+	ctx.fillStyle = paper;
+	ctx.fillRect(0, 0, size, size);
+	ctx.strokeStyle = ink;
+	ctx.lineWidth = 40;
+	ctx.beginPath();
+	ctx.arc(size / 2, size / 2, 380, 0, Math.PI * 2);
+	ctx.moveTo(size / 2, 360);
+	ctx.lineTo(size / 2, 840);
+	ctx.stroke();
+	const light = ctx.createLinearGradient(0, 0, size, size);
+	light.addColorStop(0, 'rgb(255 255 255)');
+	light.addColorStop(1, 'rgb(200 200 200)');
+	ctx.globalCompositeOperation = 'multiply';
+	ctx.fillStyle = light;
+	ctx.fillRect(0, 0, size, size);
+	const blob = await new Promise<Blob>((resolve) =>
+		canvas.toBlob((result) => resolve(result!), 'image/jpeg', 0.85)
+	);
+	return new File([blob], 'photo.jpg', { type: 'image/jpeg' });
+}
+
+test('a seal photographed on grey paper is stamped without the paper, as previewed', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		selectFile(fileInput, await sealPhotoFile('rgb(207 201 187)', '#bf2a20'));
+		await expect.element(confirm).toBeEnabled();
+		const checkbox = screen.getByRole('checkbox', { name: 'Make white background transparent' });
+		await expect.element(checkbox).toBeChecked();
+
+		const preview = screen.getByLabelText('Stamp preview').element() as HTMLCanvasElement;
+		const alphaAt = (data: ArrayLike<number>, x: number, y: number): number =>
+			data[(y * 256 + x) * 4 + 3];
+		const shown = preview.getContext('2d')!.getImageData(0, 0, 256, 256).data;
+		for (const [x, y] of [
+			[2, 2],
+			[253, 2],
+			[2, 253],
+			[253, 253],
+			[90, 128]
+		]) {
+			expect(alphaAt(shown, x, y)).toBe(0);
+		}
+		expect(alphaAt(shown, 128, 128)).toBe(255);
+		expect(alphaAt(shown, 128, 47)).toBe(255);
+
+		await confirm.click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+		const sent = decodePng(recorder.bodies[0]);
+		expect([...sent.alpha!]).toEqual(
+			Array.from({ length: 256 * 256 }, (_, index) => shown[index * 4 + 3])
+		);
+	} finally {
+		recorder.restore();
+	}
+});
+
+test('unticking the background option sends the photographed paper as it is', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		selectFile(fileInput, await sealPhotoFile('rgb(207 201 187)', '#bf2a20'));
+		await expect.element(confirm).toBeEnabled();
+		await screen.getByRole('checkbox', { name: 'Make white background transparent' }).click();
+		await expect.element(confirm).toBeEnabled();
+		await confirm.click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+
+		const sent = decodePng(recorder.bodies[0]);
+		expect(sent.alpha).toBeNull();
+		expect(Math.abs(sent.samples[0] - 207)).toBeLessThan(6);
+		expect(Math.abs(sent.samples[2] - 187)).toBeLessThan(6);
+	} finally {
+		recorder.restore();
+	}
+});
+
 test('an image with nothing visible in it is refused instead of stamping an empty field', async () => {
 	const recorder = recordFetch(async () => jsonResponse(assetRef));
 	try {
@@ -633,7 +717,8 @@ test('an image with nothing visible in it is refused instead of stamping an empt
 			ctx.fillRect(0, 0, 120, 120);
 		});
 		const fullyTransparent = await canvasPngFile(120, () => {});
-		for (const file of [blankPaper, fullyTransparent]) {
+		const blankPhoto = await sealPhotoFile('rgb(207 201 187)', 'transparent');
+		for (const file of [blankPaper, fullyTransparent, blankPhoto]) {
 			// A usable image in between proves each refusal comes from its own file.
 			selectFile(fileInput, await makeSealPngFile({ size: 96, whiteBackground: true }));
 			await expect.element(confirm).toBeEnabled();
