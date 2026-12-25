@@ -5,6 +5,8 @@ const privateEnv = vi.hoisted<Record<string, string | undefined>>(() => ({}));
 vi.mock('$env/dynamic/private', () => ({ env: privateEnv }));
 
 const { resetRecipientBrandingCacheForTests } = await import('$lib/server/recipient-branding');
+const { settleAfterDeadlines, unresponsiveEdgePlatform, useDeadlineClock } =
+	await import('$lib/server/edge-cache-deadline-test-support');
 const { load } = await import('./+layout.server');
 
 const CONSOLE_URL: string = 'https://console.example.com/signkit/console';
@@ -33,6 +35,7 @@ afterEach((): void => {
 	resetRecipientBrandingCacheForTests();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 describe('root layout', () => {
@@ -86,6 +89,35 @@ describe('root layout', () => {
 		});
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([
+		['with OEM branding', 200, { name: 'Partner', logoUrl: null }],
+		['with default branding', 503, null]
+	])(
+		'renders recipient pages %s when the edge cache never answers and upstream answers %i',
+		async (_name, upstreamStatus, branding) => {
+			Object.assign(privateEnv, {
+				D6E_AUTH_BASE_URL: 'https://console.example.com',
+				D6E_AUTH_CLIENT_ID: 'd6e_client',
+				D6E_AUTH_CLIENT_SECRET: 'd6es_secret'
+			});
+			useDeadlineClock();
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(
+					async () =>
+						new Response(JSON.stringify({ brandName: 'Partner', logoUrl: null }), {
+							status: upstreamStatus
+						})
+				)
+			);
+			const recipientEvent = event('/sign', CONSOLE_URL);
+			Object.assign(recipientEvent.platform!, unresponsiveEdgePlatform());
+			expect(await settleAfterDeadlines(outcome(load(recipientEvent)), 1)).toEqual({
+				data: { branding }
+			});
+		}
+	);
 
 	it('sends every other page, including old operator links, to the console', async () => {
 		for (const pathname of [

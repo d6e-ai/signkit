@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On Cloudflare Workers, a slow or unanswered read of the branding cache can no longer hold up recipient pages (`/s`, `/sign`, `/c`) or `/branding/logo` indefinitely. Each read now ends after 500 ms and counts as a cache miss: the server asks D6E Auth instead and, if that fails too, reuses the branding it still has in memory or shows SignKit's own name. This is a precaution; brand names, logos, and cache lifetimes are unchanged. See [recipient-page branding](docs/architecture/recipient-branding.md#caching-and-failure-fallback) ([#350](https://github.com/d6e-ai/signkit/pull/350)).
+
 ## [1.2.0] - 2026-12-25
 
 SignKit 1.2.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.

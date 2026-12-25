@@ -73,6 +73,13 @@ access.
 - Fresh TTL: 5 minutes in both the bounded process-local cache (at most 8 entries, storing plain
   values only and never request-bound Promises) and, on Cloudflare Workers, `platform.caches.default`
   under SHA-256-hashed internal cache keys containing neither client secrets nor raw identifiers.
+- Edge cache reads: 500 ms for the lookup and the body together, because the Cache API has no timeout
+  of its own. An overdue read counts as a miss, so the request goes on to D6E Auth or the logo URL
+  and, if that fails as well, to the fallback below; what the read still delivers is discarded.
+  Together with the 1,500 ms upstream timeout, branding holds up a page for at most 2 seconds and
+  the logo route for at most 4. Edge cache writes run in `waitUntil` and never hold up a response.
+  The limit covers SignKit's own reads, not the SvelteKit Cloudflare adapter's response cache, which
+  looks up each request before SignKit runs.
 - Transient failures (timeout, network error, 3xx, 5xx, oversized body, unsupported MIME type,
   invalid JSON, or structurally invalid payload): reuse cached data up to 24 hours old if present,
   record a 30-second retry backoff so sustained outages do not add latency to every page load, and
@@ -87,9 +94,9 @@ access.
   back a removed logo.
 - Removed logos (`404` / `410` from the logo URL): recorded as "no logo" in both caches, overwriting
   the edge copy of the image, so a later outage cannot bring the old logo back. The Workers cache is
-  local to each data center: one that has not seen the removal can still reuse its copy during an
-  outage, for up to 24 hours after caching it. To withdraw or replace a logo everywhere, change or
-  clear `logoUrl` instead of only deleting the file.
+  local to each data center: one that has not seen the removal, or cannot read it in time, can still
+  reuse its copy during an outage, for up to 24 hours after caching it. To withdraw or replace a
+  logo everywhere, change or clear `logoUrl` instead of only deleting the file.
 - Served logos are `Cache-Control: public, max-age=300`, so browsers and the SvelteKit Cloudflare
   adapter's own response cache can keep showing an image for up to 5 more minutes each. When `v` does
   not name the logo being served (just after a logo change, while another process still has the
