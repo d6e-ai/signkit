@@ -41,7 +41,7 @@
 		"@inlang/paraglide-js": "^2.25.2",
 		"@internationalized/date": "^3.12.4",
 		"@lucide/svelte": "^1.55.0",
-		"@sveltejs/adapter-cloudflare": "^7.2.9",
+		"@sveltejs/adapter-cloudflare": "^7.2.10",
 		"@sveltejs/adapter-node": "^5.5.7",
 		"@sveltejs/adapter-vercel": "^6.3.5",
 		"@sveltejs/kit": "^2.63.0",
