@@ -17,6 +17,7 @@
 		SIGNATURE_ASSET_EXPIRED_PROBLEM,
 		withUploadNonce,
 		type SignatureDraft,
+		type SignatureImageOrigin,
 		type SignatureMode
 	} from './signature-draft';
 	import {
@@ -30,6 +31,7 @@
 		validateStampImageFile,
 		type DecodedStampSource,
 		type RenderedStampPng,
+		type StampRenderResult,
 		type StampSubMode
 	} from './signature-stamp';
 
@@ -45,6 +47,7 @@
 		recipientName = '',
 		signatureDisplayName,
 		value = $bindable(''),
+		imageOrigin = $bindable(null),
 		disabled = false,
 		invalid = false,
 		label = '',
@@ -57,6 +60,8 @@
 		/** Sender's suggested typed signature, which the signer may edit before confirming. */
 		signatureDisplayName?: string;
 		value?: string;
+		/** How the image named by `value` was made; bind it to survive a remount. */
+		imageOrigin?: SignatureImageOrigin | null;
 		disabled?: boolean;
 		invalid?: boolean;
 		/** Accessible name for the trigger when it is an overlay box on a page. */
@@ -76,9 +81,6 @@
 	 * the signer no longer sees.
 	 */
 	let committedAssetRef = $state('');
-	let committedKind = $state<'draw' | 'stamp' | null>(null);
-	let committedStampSubMode = $state<StampSubMode>('generate');
-	let committedStampText = $state('');
 	let canvasElement = $state<HTMLCanvasElement | null>(null);
 	let typedInput = $state<HTMLInputElement | null>(null);
 	let hasDrawing = $state(false);
@@ -94,6 +96,12 @@
 	let removeWhiteBackground = $state(false);
 	let stampFileError = $state<string | null>(null);
 	let stampProcessToken = $state(0);
+	/**
+	 * What is being rendered, if anything. The preview still shows the previous
+	 * picture then, so confirming waits: the signer must see the exact image
+	 * that is committed.
+	 */
+	let stampProcessing = $state<'file' | 'background' | null>(null);
 
 	let uploadPending = $state(false);
 	let uploadError = $state<string | null>(null);
@@ -113,7 +121,8 @@
 					? hasDrawing || isSignatureAssetRef(committedAssetRef)
 					: stampSubMode === 'generate'
 						? stampText.trim().length > 0
-						: uploadedPreview !== null || isSignatureAssetRef(committedAssetRef))
+						: stampProcessing === null &&
+							(uploadedPreview !== null || isSignatureAssetRef(committedAssetRef)))
 	);
 
 	$effect(() => {
@@ -133,14 +142,13 @@
 		ctx.drawImage(uploadedPreview.canvas, 0, 0);
 	});
 
-	onDestroy(() => {
-		uploadedSource?.close();
-		uploadedSource = null;
-	});
+	onDestroy(clearUploadedStamp);
 
 	function triggerText(): string {
 		if (isSignatureAssetRef(value)) {
-			return committedKind === 'stamp' ? m.signature_trigger_stamp() : m.signature_trigger_drawn();
+			return imageOrigin?.kind === 'stamp'
+				? m.signature_trigger_stamp()
+				: m.signature_trigger_drawn();
 		}
 		if (value.trim().length > 0) return value;
 		return m.signature_trigger_empty();
@@ -152,6 +160,7 @@
 
 	function clearUploadedStamp(): void {
 		stampProcessToken += 1;
+		stampProcessing = null;
 		uploadedSource?.close();
 		uploadedSource = null;
 		uploadedPreview = null;
@@ -162,15 +171,12 @@
 
 	function applyDraft(draft: SignatureDraft): void {
 		clearUploadedStamp();
-		const restoreStamp: boolean = isSignatureAssetRef(value) && committedKind === 'stamp';
-		mode = restoreStamp ? 'stamp' : draft.mode;
+		const stamp = isSignatureAssetRef(value) && imageOrigin?.kind === 'stamp' ? imageOrigin : null;
+		mode = stamp ? 'stamp' : draft.mode;
 		typedValue = draft.typedValue;
 		committedAssetRef = draft.assetRef;
-		stampSubMode = restoreStamp ? committedStampSubMode : 'generate';
-		stampText =
-			restoreStamp && committedStampText.length > 0
-				? committedStampText
-				: defaultStampText(suggestedName());
+		stampSubMode = stamp?.subMode ?? 'generate';
+		stampText = stamp?.text || defaultStampText(suggestedName());
 		hasDrawing = false;
 		drawing = false;
 		uploadPending = false;
@@ -363,45 +369,32 @@
 			return;
 		}
 
-		const token: number = stampProcessToken + 1;
-		stampProcessToken = token;
-
+		const token: number = beginStampProcessing('file');
 		let decoded: DecodedStampSource;
 		try {
 			decoded = await decodeStampImageFile(file);
 		} catch {
-			if (token !== stampProcessToken || !open) return;
-			clearUploadedStamp();
-			stampFileError = m.signature_stamp_decode_failed();
+			if (token === stampProcessToken) failStampImage(m.signature_stamp_decode_failed());
 			return;
 		}
-
-		if (token !== stampProcessToken || !open) {
+		if (token !== stampProcessToken) {
 			decoded.close();
 			return;
 		}
 
 		const autoRemoveWhite: boolean = decoded.hasOpaqueWhiteBackground;
-		const rendered: RenderedStampPng | null = await renderUploadedStampToPng(decoded, {
-			removeWhiteBackground: autoRemoveWhite
-		});
-
-		if (token !== stampProcessToken || !open) {
+		const rendered: StampRenderResult | null = await tryRenderStamp(decoded, autoRemoveWhite);
+		if (token !== stampProcessToken || !rendered?.ok) {
 			decoded.close();
-			return;
-		}
-
-		if (rendered === null) {
-			decoded.close();
-			clearUploadedStamp();
-			stampFileError = m.signature_stamp_too_complex();
+			if (token === stampProcessToken) failStampImage(stampRenderFailureMessage(rendered));
 			return;
 		}
 
 		uploadedSource?.close();
 		uploadedSource = decoded;
 		removeWhiteBackground = autoRemoveWhite;
-		uploadedPreview = rendered;
+		uploadedPreview = rendered.stamp;
+		stampProcessing = null;
 	}
 
 	async function handleRemoveWhiteBgChange(checked: boolean): Promise<void> {
@@ -411,18 +404,44 @@
 		const source = uploadedSource;
 		if (!source) return;
 
-		const token: number = stampProcessToken + 1;
-		stampProcessToken = token;
-		const rendered: RenderedStampPng | null = await renderUploadedStampToPng(source, {
-			removeWhiteBackground: checked
-		});
-		if (token !== stampProcessToken || !open) return;
-		if (rendered === null) {
-			uploadedPreview = null;
-			stampFileError = m.signature_stamp_too_complex();
+		const token: number = beginStampProcessing('background');
+		const rendered: StampRenderResult | null = await tryRenderStamp(source, checked);
+		if (token !== stampProcessToken) return;
+		if (!rendered?.ok) {
+			failStampImage(stampRenderFailureMessage(rendered));
 			return;
 		}
-		uploadedPreview = rendered;
+		uploadedPreview = rendered.stamp;
+		stampProcessing = null;
+	}
+
+	/** Supersedes any image still being processed and holds confirm until this one is shown. */
+	function beginStampProcessing(work: 'file' | 'background'): number {
+		stampProcessToken += 1;
+		stampProcessing = work;
+		return stampProcessToken;
+	}
+
+	function failStampImage(message: string): void {
+		clearUploadedStamp();
+		stampFileError = message;
+	}
+
+	/** Returns null when the browser could not render the image, including one closed meanwhile. */
+	async function tryRenderStamp(
+		source: DecodedStampSource,
+		removeBackground: boolean
+	): Promise<StampRenderResult | null> {
+		try {
+			return await renderUploadedStampToPng(source, { removeWhiteBackground: removeBackground });
+		} catch {
+			return null;
+		}
+	}
+
+	function stampRenderFailureMessage(result: StampRenderResult | null): string {
+		if (result === null || result.ok) return m.signature_stamp_decode_failed();
+		return result.reason === 'blank' ? m.signature_stamp_blank() : m.signature_stamp_too_complex();
 	}
 
 	async function confirmSignature(): Promise<void> {
@@ -430,7 +449,7 @@
 		if (mode === 'type') {
 			const trimmed: string = typedValue.trim();
 			if (trimmed.length === 0) return;
-			committedKind = null;
+			imageOrigin = null;
 			value = trimmed;
 			open = false;
 			return;
@@ -454,7 +473,7 @@
 				// closed the dialog while this was in flight; committing now would
 				// attach an asset that no longer matches the canvas.
 				if (assetRef === null || token !== uploadToken || !open) return;
-				committedKind = 'draw';
+				imageOrigin = { kind: 'draw' };
 				value = assetRef;
 				open = false;
 				return;
@@ -491,7 +510,7 @@
 				return;
 			}
 		} else {
-			if (!uploadedPreview) return;
+			if (!uploadedPreview || stampProcessing !== null) return;
 			uploadPending = true;
 			uploadError = null;
 			bytes = uploadedPreview.bytes;
@@ -504,9 +523,11 @@
 		);
 		if (token === uploadToken) uploadPending = false;
 		if (assetRef === null || token !== uploadToken || !open) return;
-		committedKind = 'stamp';
-		committedStampSubMode = stampSubMode;
-		committedStampText = stampSubMode === 'generate' ? stampText.trim() : '';
+		imageOrigin = {
+			kind: 'stamp',
+			subMode: stampSubMode,
+			text: stampSubMode === 'generate' ? stampText.trim() : ''
+		};
 		value = assetRef;
 		clearUploadedStamp();
 		open = false;
@@ -699,7 +720,7 @@
 													<Checkbox
 														id={`${id}-stamp-white-bg`}
 														checked={removeWhiteBackground}
-														{disabled}
+														disabled={disabled || stampProcessing === 'file'}
 														onCheckedChange={(checked) =>
 															void handleRemoveWhiteBgChange(checked === true)}
 													/>

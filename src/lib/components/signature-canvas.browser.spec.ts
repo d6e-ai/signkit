@@ -1,6 +1,12 @@
 import { expect, test } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { SIGNATURE_ASSET_REF_PREFIX } from '$lib/application/documents/signature-asset';
+import { emittedImageStreamBytes } from '$lib/adapters/pdf/pdf-composer';
+import { decodePng } from '$lib/adapters/pdf/png-image';
+import {
+	MAX_SIGNATURE_ASSET_BYTES,
+	MAX_SIGNATURE_EMITTED_IMAGE_BYTES,
+	SIGNATURE_ASSET_REF_PREFIX
+} from '$lib/application/documents/signature-asset';
 import SignatureCanvasTestHost from './signature-canvas-test-host.svelte';
 
 const assetRef = `${SIGNATURE_ASSET_REF_PREFIX}${'a'.repeat(64)}`;
@@ -373,6 +379,13 @@ test('generates a vermilion circular hanko from the signer surname and uploads P
 			}
 		}
 		expect(redPixels).toBeGreaterThan(500);
+		// The ring alone is thousands of pixels, so look inside it for the name.
+		const inside = ctx.getImageData(64, 64, 128, 128).data;
+		let inkInside = 0;
+		for (let offset = 3; offset < inside.length; offset += 4) {
+			if (inside[offset] > 200) inkInside += 1;
+		}
+		expect(inkInside).toBeGreaterThan(500);
 
 		// Clearing the seal text disables confirmation.
 		await input.fill('   ');
@@ -476,6 +489,208 @@ test('uploads a custom seal image with automatic white-background transparency a
 		expect(recorder.calls).toBe(1);
 		expect(screen.getByTestId('committed-signature').element().textContent).toBe(assetRef);
 	} finally {
+		recorder.restore();
+	}
+});
+
+async function canvasPngFile(
+	size: number,
+	paint: (ctx: CanvasRenderingContext2D) => void
+): Promise<File> {
+	const canvas = document.createElement('canvas');
+	canvas.width = size;
+	canvas.height = size;
+	paint(canvas.getContext('2d')!);
+	const blob = await new Promise<Blob>((resolve) =>
+		canvas.toBlob((result) => resolve(result!), 'image/png')
+	);
+	return new File([blob], 'seal.png', { type: 'image/png' });
+}
+
+function selectFile(input: HTMLInputElement, file: File): void {
+	const transfer = new DataTransfer();
+	transfer.items.add(file);
+	input.files = transfer.files;
+	input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function openStampUpload() {
+	const screen = await render(SignatureCanvasTestHost, { recipientName: 'Alex Rivera' });
+	await screen.getByRole('button', { name: 'Add signature' }).click();
+	await screen.getByRole('tab', { name: 'Stamp' }).click();
+	await screen.getByRole('button', { name: 'Upload image' }).click();
+	const fileInput = screen.getByLabelText('Select seal image').element() as HTMLInputElement;
+	const confirm = screen.getByRole('button', { name: 'Use this signature' });
+	return { screen, fileInput, confirm };
+}
+
+test('a replacement seal image cannot be confirmed until it is the one on screen', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	const originalDecode = window.createImageBitmap;
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		selectFile(fileInput, await makeSealPngFile({ size: 64, whiteBackground: false }));
+		await expect.element(confirm).toBeEnabled();
+
+		let releaseDecode: () => void = () => {};
+		const decodeHeld = new Promise<void>((resolve) => (releaseDecode = resolve));
+		window.createImageBitmap = (async (source: ImageBitmapSource): Promise<ImageBitmap> => {
+			await decodeHeld;
+			return originalDecode(source);
+		}) as typeof createImageBitmap;
+		selectFile(fileInput, await makeSealPngFile({ size: 96, whiteBackground: false }));
+
+		// The preview still shows the image being replaced, so neither picture may
+		// be committed yet, and changing the outgoing one must not drop the new one.
+		await expect.element(confirm).toBeDisabled();
+		await expect
+			.element(screen.getByRole('checkbox', { name: 'Make white background transparent' }))
+			.toBeDisabled();
+		expect(recorder.calls).toBe(0);
+
+		releaseDecode();
+		await expect.element(confirm).toBeEnabled();
+		await confirm.click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+		expect(recorder.calls).toBe(1);
+		expect(decodePng(recorder.bodies[0]).width).toBe(96);
+	} finally {
+		window.createImageBitmap = originalDecode;
+		recorder.restore();
+	}
+});
+
+test('changing the background option cannot be confirmed until the preview has caught up', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		selectFile(fileInput, await makeSealPngFile({ size: 96, whiteBackground: true }));
+		await expect.element(confirm).toBeEnabled();
+
+		let releaseEncode: () => void = () => {};
+		const encodeHeld = new Promise<void>((resolve) => (releaseEncode = resolve));
+		HTMLCanvasElement.prototype.toBlob = function (
+			this: HTMLCanvasElement,
+			...args: Parameters<typeof originalToBlob>
+		): void {
+			void encodeHeld.then(() => originalToBlob.apply(this, args));
+		};
+		await screen.getByRole('checkbox', { name: 'Make white background transparent' }).click();
+		await expect.element(confirm).toBeDisabled();
+
+		releaseEncode();
+		await expect.element(confirm).toBeEnabled();
+		await confirm.click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+		// The background was kept, so the committed picture has no transparency.
+		expect(decodePng(recorder.bodies[0]).alpha).toBeNull();
+	} finally {
+		HTMLCanvasElement.prototype.toBlob = originalToBlob;
+		recorder.restore();
+	}
+});
+
+test('a colourful image is shrunk until the signing server accepts it', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		// Smooth gradients compress far better as a PNG than as the image stream
+		// the executed agreement carries, so the PNG size alone looks acceptable.
+		const gradient = await canvasPngFile(256, (ctx) => {
+			const image = ctx.createImageData(256, 256);
+			for (let y = 0; y < 256; y += 1) {
+				for (let x = 0; x < 256; x += 1) {
+					const offset = (y * 256 + x) * 4;
+					image.data[offset] = 128 + 90 * Math.sin(x / 37 + y / 91);
+					image.data[offset + 1] = 128 + 90 * Math.sin(x / 53 - y / 47);
+					image.data[offset + 2] = 128 + 90 * Math.cos(x / 71 + y / 33);
+					image.data[offset + 3] = 255;
+				}
+			}
+			ctx.putImageData(image, 0, 0);
+		});
+		selectFile(fileInput, gradient);
+		await expect.element(confirm).toBeEnabled();
+		await confirm.click();
+		await expect.element(screen.getByRole('button', { name: 'Stamp applied' })).toBeVisible();
+
+		expect(recorder.bodies[0].byteLength).toBeLessThanOrEqual(MAX_SIGNATURE_ASSET_BYTES);
+		expect(emittedImageStreamBytes(decodePng(recorder.bodies[0]))).toBeLessThanOrEqual(
+			MAX_SIGNATURE_EMITTED_IMAGE_BYTES
+		);
+	} finally {
+		recorder.restore();
+	}
+});
+
+test('an image with nothing visible in it is refused instead of stamping an empty field', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		const blankPaper = await canvasPngFile(120, (ctx) => {
+			ctx.fillStyle = '#ffffff';
+			ctx.fillRect(0, 0, 120, 120);
+		});
+		const fullyTransparent = await canvasPngFile(120, () => {});
+		for (const file of [blankPaper, fullyTransparent]) {
+			// A usable image in between proves each refusal comes from its own file.
+			selectFile(fileInput, await makeSealPngFile({ size: 96, whiteBackground: true }));
+			await expect.element(confirm).toBeEnabled();
+			selectFile(fileInput, file);
+			await expect
+				.element(screen.getByRole('alert'))
+				.toHaveTextContent('No visible seal was found in this image. Try another image.');
+			await expect.element(confirm).toBeDisabled();
+		}
+		expect(recorder.calls).toBe(0);
+	} finally {
+		recorder.restore();
+	}
+});
+
+test('an unreadable image is refused, and clearing while an image is rendering stays quiet', async () => {
+	const recorder = recordFetch(async () => jsonResponse(assetRef));
+	const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+	try {
+		const { screen, fileInput, confirm } = await openStampUpload();
+		selectFile(
+			fileInput,
+			new File([new Uint8Array(500).fill(7)], 'broken.png', { type: 'image/png' })
+		);
+		await expect
+			.element(screen.getByRole('alert'))
+			.toHaveTextContent('Could not read this image. Try another file.');
+		await expect.element(confirm).toBeDisabled();
+
+		// Noise needs several sizes, so the render is still running when the signer
+		// clears it and its decoded source is released.
+		const noise = await canvasPngFile(256, (ctx) => {
+			const image = ctx.createImageData(256, 256);
+			for (let offset = 0; offset < image.data.length; offset += 65_536) {
+				crypto.getRandomValues(image.data.subarray(offset, offset + 65_536));
+			}
+			ctx.putImageData(image, 0, 0);
+		});
+		selectFile(fileInput, noise);
+		await expect.element(confirm).toBeEnabled();
+		let releaseEncode: () => void = () => {};
+		const encodeHeld = new Promise<void>((resolve) => (releaseEncode = resolve));
+		HTMLCanvasElement.prototype.toBlob = function (
+			this: HTMLCanvasElement,
+			...args: Parameters<typeof originalToBlob>
+		): void {
+			void encodeHeld.then(() => originalToBlob.apply(this, args));
+		};
+		await screen.getByRole('checkbox', { name: 'Make white background transparent' }).click();
+		await screen.getByRole('button', { name: 'Clear' }).click();
+		releaseEncode();
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		await expect.element(screen.getByRole('alert')).not.toBeInTheDocument();
+		await expect.element(confirm).toBeDisabled();
+		expect(recorder.calls).toBe(0);
+	} finally {
+		HTMLCanvasElement.prototype.toBlob = originalToBlob;
 		recorder.restore();
 	}
 });

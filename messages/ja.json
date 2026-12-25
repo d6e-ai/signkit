@@ -576,6 +576,7 @@
 	"signature_stamp_invalid_type": "PNG・JPEG・WebP 形式の画像を選択してください。",
 	"signature_stamp_file_too_large": "画像ファイルは 5 MB 以下にしてください。",
 	"signature_stamp_decode_failed": "画像を読み込めませんでした。別のファイルをお試しください。",
+	"signature_stamp_blank": "画像に印影が見つかりませんでした。別の画像をお試しください。",
 	"signature_stamp_too_complex": "印影画像がサイズ上限を超えました。別の画像をお試しください。",
 	"signature_stamp_upload_failed": "印影を保存できませんでした。再試行するか、入力署名に切り替えてください。",
 	"signature_stamp_uploaded_ready": "印影画像を保存しました。確定して使うか、別の画像を選択して置き換えてください。",

@@ -61,6 +61,16 @@ describe('defaultStampText', () => {
 		expect(defaultStampText('勅使河原')).toBe('勅使河原');
 	});
 
+	it('recognizes rare and variant kanji surnames as family-name-first', () => {
+		expect(defaultStampText('\u{20bb7} 太郎')).toBe('\u{20bb7}');
+		expect(defaultStampText('\ufa11 花子')).toBe('\ufa11');
+		expect(defaultStampText('\u{20bb7}田 太郎')).toBe('\u{20bb7}田');
+	});
+
+	it('never separates a kanji from its variation selector when capping', () => {
+		expect(defaultStampText('葛\u{e0100}城太郎')).toBe('葛\u{e0100}城太郎');
+	});
+
 	it('caps overlong unspaced tokens and handles empty strings', () => {
 		expect(defaultStampText('長谷川太郎')).toBe('長谷川太');
 		expect(defaultStampText('SuperLongSurnameName')).toBe('SuperLongSur');
@@ -103,6 +113,29 @@ describe('computeHankoLayout', () => {
 		expect(four.glyphs[2].x).toBeLessThan(four.center);
 		expect(four.glyphs[3].x).toBeLessThan(four.center);
 		expect(four.glyphs[2].y).toBeLessThan(four.glyphs[3].y);
+	});
+
+	it('stacks rare, compatibility and variant kanji vertically like any other surname', () => {
+		for (const [name, expected] of [
+			['山\ufa11', ['山', '\ufa11']],
+			['\u{20bb7}田', ['\u{20bb7}', '田']],
+			['葛\u{e0100}城', ['葛\u{e0100}', '城']],
+			['か\u3099とう', ['か\u3099', 'と', 'う']]
+		] as const) {
+			const layout = computeHankoLayout(name);
+			expect(layout.glyphs.map((glyph) => glyph.text)).toEqual(expected);
+			expect(layout.glyphs.every((glyph) => glyph.x === layout.center)).toBe(true);
+		}
+	});
+
+	it('turns the long vowel mark upright in vertical text only', () => {
+		expect(computeHankoLayout('ミラー').glyphs.map((glyph) => glyph.rotation ?? 0)).toEqual([
+			0,
+			0,
+			Math.PI / 2
+		]);
+		const horizontal = computeHankoLayout('ミラーA');
+		expect(horizontal.glyphs.every((glyph) => glyph.rotation === undefined)).toBe(true);
 	});
 
 	it('keeps every glyph center strictly inside the inner ring radius across all character counts', () => {

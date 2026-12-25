@@ -576,6 +576,7 @@
 	"signature_stamp_invalid_type": "Select a PNG, JPEG, or WebP image.",
 	"signature_stamp_file_too_large": "Image file must be 5 MB or smaller.",
 	"signature_stamp_decode_failed": "Could not read this image. Try another file.",
+	"signature_stamp_blank": "No visible seal was found in this image. Try another image.",
 	"signature_stamp_too_complex": "Image exceeds the signature size limit. Try a simpler image.",
 	"signature_stamp_upload_failed": "Could not save your stamp. Try again or switch to typed signature.",
 	"signature_stamp_uploaded_ready": "Stamp image saved. Confirm to use it, or select another image to replace it.",

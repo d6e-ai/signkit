@@ -1,4 +1,4 @@
-import { MAX_SIGNATURE_ASSET_BYTES } from '$lib/application/documents/signature-asset';
+import { validateSignaturePngBytes } from '$lib/application/documents/signature-asset';
 
 /** Square pixel dimension for generated circular stamps; 256x256 fits well inside the 600x200 decode pixel budget. */
 export const STAMP_CANVAS_SIZE: number = 256;
@@ -14,8 +14,7 @@ export const MAX_STAMP_TEXT_LENGTH: number = 12;
 
 /** Maximum source file size accepted before client-side resizing into a bounded PNG. */
 export const MAX_STAMP_UPLOAD_FILE_BYTES: number = 5 * 1024 * 1024;
-/** Target byte ceiling when downscaling uploaded images so re-deflated PDF image streams also stay within 64 KiB. */
-export const TARGET_STAMP_PNG_BYTES: number = 48 * 1024;
+/** Sizes tried in order until the server-side signature limits accept the rendered image. */
 export const STAMP_UPLOAD_DIMENSION_STEPS: readonly number[] = [256, 200, 160, 128, 96];
 
 export const ALLOWED_STAMP_IMAGE_MIME_TYPES: readonly string[] = [
@@ -23,6 +22,8 @@ export const ALLOWED_STAMP_IMAGE_MIME_TYPES: readonly string[] = [
 	'image/jpeg',
 	'image/webp'
 ];
+/** Opacity (of 255) below which ink would not be noticeable on the page. */
+const MIN_VISIBLE_ALPHA: number = 16;
 
 export type StampSubMode = 'generate' | 'upload';
 
@@ -33,6 +34,8 @@ export interface HankoGlyphPlacement {
 	fontSize: number;
 	scaleX: number;
 	scaleY: number;
+	/** Clockwise turn in radians, for marks that change direction in vertical text. */
+	rotation?: number;
 	maxWidth?: number;
 }
 
@@ -48,9 +51,23 @@ export interface HankoLayout {
 export type StampImageValidationResult =
 	{ ok: true } | { ok: false; reason: 'unsupported_type' | 'file_too_large' };
 
-const CJK_OR_KANA_PATTERN: RegExp = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3005-\u3007]/;
-const SEAL_VERTICAL_CHAR_PATTERN: RegExp =
-	/^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3005-\u3007\uff01-\uff60]+$/;
+/**
+ * `Script=Han` also covers the compatibility and supplementary-plane kanji that
+ * real surnames use, such as U+FA11 and U+20BB7.
+ */
+const CJK_OR_KANA_PATTERN: RegExp = /[\u3040-\u30ff\u3006\p{Script=Han}]/u;
+/** One or more kanji, kana, or full-width characters, each with any combining marks. */
+const SEAL_VERTICAL_PATTERN: RegExp =
+	/^(?:[\u3040-\u30ff\u3006\uff01-\uff60\p{Script=Han}]\p{M}*)+$/u;
+/** A base character together with its variation selectors and combining marks. */
+const SEAL_CHARACTER_PATTERN: RegExp = /\P{M}\p{M}*|\p{M}+/gu;
+/** The long vowel mark is a horizontal bar that stands upright in vertical text. */
+const LONG_VOWEL_MARK: string = '\u30fc';
+
+/** Splits text without separating a kanji from the selector that picks its variant. */
+function sealCharacters(text: string): string[] {
+	return text.match(SEAL_CHARACTER_PATTERN) ?? [];
+}
 
 /**
  * Derives an editable default seal surname from a signer's display name.
@@ -68,7 +85,7 @@ export function defaultStampText(signerName: string): string {
 	if (tokens.length === 0) return '';
 
 	if (tokens.length === 1) {
-		const chars: string[] = Array.from(tokens[0]);
+		const chars: string[] = sealCharacters(tokens[0]);
 		const limit: number = CJK_OR_KANA_PATTERN.test(tokens[0]) ? 4 : MAX_STAMP_TEXT_LENGTH;
 		return chars.slice(0, limit).join('');
 	}
@@ -77,7 +94,7 @@ export function defaultStampText(signerName: string): string {
 		? tokens[0]
 		: tokens[tokens.length - 1];
 	const limit: number = CJK_OR_KANA_PATTERN.test(preferred) ? 6 : MAX_STAMP_TEXT_LENGTH;
-	return Array.from(preferred).slice(0, limit).join('');
+	return sealCharacters(preferred).slice(0, limit).join('');
 }
 
 /**
@@ -98,16 +115,16 @@ export function computeHankoLayout(text: string, size: number = STAMP_CANVAS_SIZ
 	}
 
 	const compact: string = trimmed.replace(/\s+/g, '');
-	const compactChars: string[] = Array.from(compact).slice(0, MAX_STAMP_TEXT_LENGTH);
+	const compactChars: string[] = sealCharacters(compact).slice(0, MAX_STAMP_TEXT_LENGTH);
 
-	if (compactChars.length <= 6 && SEAL_VERTICAL_CHAR_PATTERN.test(compact)) {
+	if (compactChars.length <= 6 && SEAL_VERTICAL_PATTERN.test(compact)) {
 		return {
 			size,
 			center,
 			radius,
 			strokeWidth,
 			innerRadius,
-			glyphs: layoutVerticalCjkSeal(compactChars, center, innerRadius)
+			glyphs: layoutVerticalCjkSeal(compactChars, center, innerRadius).map(turnLongVowelMark)
 		};
 	}
 
@@ -119,6 +136,10 @@ export function computeHankoLayout(text: string, size: number = STAMP_CANVAS_SIZ
 		innerRadius,
 		glyphs: layoutHorizontalSeal(trimmed, center, innerRadius)
 	};
+}
+
+function turnLongVowelMark(glyph: HankoGlyphPlacement): HankoGlyphPlacement {
+	return glyph.text === LONG_VOWEL_MARK ? { ...glyph, rotation: Math.PI / 2 } : glyph;
 }
 
 function layoutVerticalCjkSeal(
@@ -301,6 +322,7 @@ export function renderHankoToCanvas(canvas: HTMLCanvasElement, text: string): bo
 		ctx.save();
 		ctx.translate(glyph.x, glyph.y);
 		ctx.scale(glyph.scaleX, glyph.scaleY);
+		if (glyph.rotation !== undefined) ctx.rotate(glyph.rotation);
 		ctx.font = `600 ${glyph.fontSize}px ${STAMP_FONT_FAMILY}`;
 		if (glyph.maxWidth !== undefined) {
 			ctx.fillText(glyph.text, 0, 0, glyph.maxWidth);
@@ -418,6 +440,14 @@ export interface DecodedStampSource {
 	close(): void;
 }
 
+/** Reports whether any pixel would leave a noticeable mark on the page. */
+function hasVisiblePixel(rgba: Uint8ClampedArray): boolean {
+	for (let index: number = 3; index < rgba.length; index += 4) {
+		if (rgba[index] >= MIN_VISIBLE_ALPHA) return true;
+	}
+	return false;
+}
+
 /** Decodes an uploaded image File locally without creating external or blob URLs. */
 export async function decodeStampImageFile(file: File): Promise<DecodedStampSource> {
 	let source: CanvasImageSource;
@@ -480,44 +510,43 @@ export interface RenderedStampPng {
 	readonly canvas: HTMLCanvasElement;
 }
 
+export type StampRenderResult =
+	{ ok: true; stamp: RenderedStampPng } | { ok: false; reason: 'blank' | 'too_complex' };
+
 /**
  * Renders a decoded uploaded seal onto a clean bounded transparent PNG canvas,
- * preserving aspect ratio and stepping dimensions down when needed so the
- * encoded PNG stays within SignKit's signature asset byte budget.
+ * preserving aspect ratio. Each size is checked with the signing server's own
+ * limits, not only its PNG byte count: the executed agreement re-encodes the
+ * pixels without PNG's predictors, so a smooth image can be a small PNG and
+ * still be refused. An image with nothing visible in it is refused too, because
+ * it would mark the field as stamped while the agreement shows nothing.
  */
 export async function renderUploadedStampToPng(
 	decoded: DecodedStampSource,
 	options: { removeWhiteBackground: boolean }
-): Promise<RenderedStampPng | null> {
-	let lastAcceptable: RenderedStampPng | null = null;
-
+): Promise<StampRenderResult> {
 	for (const maxDimension of STAMP_UPLOAD_DIMENSION_STEPS) {
 		const dims = fitStampDimensions(decoded.width, decoded.height, maxDimension);
 		const canvas: HTMLCanvasElement = document.createElement('canvas');
 		canvas.width = dims.width;
 		canvas.height = dims.height;
 		const ctx: CanvasRenderingContext2D | null = canvas.getContext('2d');
-		if (!ctx) return null;
+		if (!ctx) throw new Error('2d canvas context is unavailable');
 
-		ctx.clearRect(0, 0, dims.width, dims.height);
 		ctx.drawImage(decoded.source, 0, 0, dims.width, dims.height);
+		const imageData: ImageData = ctx.getImageData(0, 0, dims.width, dims.height);
 		if (options.removeWhiteBackground) {
-			const imageData: ImageData = ctx.getImageData(0, 0, dims.width, dims.height);
 			applyWhiteBackgroundTransparency(imageData.data);
 			ctx.putImageData(imageData, 0, 0);
 		}
+		if (!hasVisiblePixel(imageData.data)) return { ok: false, reason: 'blank' };
 
 		const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-		if (!blob) return null;
+		if (!blob) throw new Error('canvas produced no image data');
 		const bytes: Uint8Array<ArrayBuffer> = new Uint8Array(await blob.arrayBuffer());
-
-		if (bytes.byteLength <= TARGET_STAMP_PNG_BYTES) {
-			return { bytes, width: dims.width, height: dims.height, canvas };
-		}
-		if (bytes.byteLength <= MAX_SIGNATURE_ASSET_BYTES && lastAcceptable === null) {
-			lastAcceptable = { bytes, width: dims.width, height: dims.height, canvas };
+		if (validateSignaturePngBytes(bytes).outcome === 'ok') {
+			return { ok: true, stamp: { bytes, width: dims.width, height: dims.height, canvas } };
 		}
 	}
-
-	return lastAcceptable;
+	return { ok: false, reason: 'too_complex' };
 }
