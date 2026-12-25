@@ -120,6 +120,43 @@ test('moves to the next missing field with the keyboard, waits for its document,
 		.toHaveAttribute('aria-valuenow', '2');
 });
 
+test('a stamped field still says so after visiting another document', async () => {
+	const base = fixture();
+	if (base.state !== 'active') throw new Error('fixture must be active');
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => Response.json({ assetRef: `sig:sha256:${'a'.repeat(64)}` }, { status: 201 }))
+	);
+	const screen = await render(SignPage, {
+		data: {
+			...base,
+			fields: base.fields.map((field) =>
+				field.id === FIELD_A ? { ...field, fieldType: 'signature', label: 'Seal' } : field
+			)
+		} as PageData
+	});
+	await finish(DOCUMENT_A);
+	await screen.getByRole('button', { name: 'Seal — Signature: Add signature' }).click();
+	await screen.getByRole('tab', { name: 'Stamp' }).click();
+	await screen.getByLabelText('Name on seal').fill('Sample');
+	await screen.getByRole('button', { name: 'Use this signature' }).click();
+	const stamped = screen.getByRole('button', { name: 'Seal — Signature: Stamp applied' });
+	await expect.element(stamped).toBeVisible();
+
+	const documents = screen.getByRole('navigation', { name: 'Documents' });
+	await documents.getByRole('button', { name: 'Schedule', exact: true }).click();
+	await finish(DOCUMENT_B);
+	await documents.getByRole('button', { name: 'Agreement', exact: true }).click();
+	await finish(DOCUMENT_A);
+
+	await expect.element(stamped).toBeVisible();
+	await stamped.click();
+	await expect
+		.element(screen.getByRole('tab', { name: 'Stamp' }))
+		.toHaveAttribute('aria-selected', 'true');
+	await expect.element(screen.getByLabelText('Name on seal')).toHaveValue('Sample');
+});
+
 test('names field destinations with document and page and switches documents before focusing', async () => {
 	const screen = await render(SignPage, { data: fixture() });
 	await finish(DOCUMENT_A);

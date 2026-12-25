@@ -839,7 +839,7 @@
 	import { Spinner } from '$lib/components/ui/spinner';
 	import * as m from '$lib/paraglide/messages';
 	import { getLocale } from '$lib/paraglide/runtime';
-	import { isSignatureAssetRef } from '$lib/components/signature-draft';
+	import { isSignatureAssetRef, type SignatureImageOrigin } from '$lib/components/signature-draft';
 	import type { RecipientPlacedField } from '$lib/application/signing/recipient-workspace';
 	import type { PageData } from './$types';
 
@@ -927,6 +927,8 @@
 			)
 		)
 	);
+
+	let signatureImageOrigins = $state<Record<string, SignatureImageOrigin | null>>({});
 
 	let placedFields = $derived(data.state === 'active' ? data.fields : []);
 	let isSigner = $derived(data.state === 'active' && data.access.role === 'signer');
@@ -1433,6 +1435,10 @@
 				{invalid}
 				disabled={!fieldsEditable}
 				bind:value={() => fieldValues[field.id] as string, (next) => (fieldValues[field.id] = next)}
+				bind:imageOrigin={
+					() => signatureImageOrigins[field.id] ?? null,
+					(next) => (signatureImageOrigins[field.id] = next)
+				}
 			/>
 		{:else if isDateSignedField(field)}
 			<Input
