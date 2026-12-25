@@ -6,10 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-26
+
+SignKit 1.3.1 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
 ### Fixed
 
 - With PostgreSQL, envelopes whose signing links have all lapsed are moved to `expired` again. The expiry drain (`POST /api/v1/system/envelopes/expiry-drain`) failed with an SQL error and answered 503 whenever an envelope was due, so none expired. Envelopes already overdue expire on the next runs after the upgrade, 25 per run; D1 servers were not affected ([#357](https://github.com/d6e-ai/signkit/pull/357)).
 - "Make white background transparent" in the "Stamp" tab of the signing dialog now also clears the paper of a seal photographed on grey, yellowish, or unevenly lit paper, and is ticked for such a photo as it is for a white scan. Such a photo used to keep its paper, which covered the text beneath it in the executed PDF. White scans, transparent PNGs, and images with the option off give the same result as before, and a photo whose paper cannot be told apart from the seal is left as it is. The correction happens in the browser; the API and the stored image format are unchanged ([#358](https://github.com/d6e-ai/signkit/pull/358)).
+
+### Security
+
+- No change to authentication or authorization. With PostgreSQL, the unused signing links of an overdue envelope are revoked when it expires, as on D1. The server still validates every signature image. The residual risks listed for 1.0.0 still apply.
 
 ## [1.3.0] - 2026-12-25
 
