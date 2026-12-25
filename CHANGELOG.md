@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With PostgreSQL, envelopes whose signing links have all lapsed are moved to `expired` again. The expiry drain (`POST /api/v1/system/envelopes/expiry-drain`) failed with an SQL error and answered 503 whenever an envelope was due, so none expired. Envelopes already overdue expire on the next runs after the upgrade, 25 per run; D1 servers were not affected ([#357](https://github.com/d6e-ai/signkit/pull/357)).
+
 ## [1.3.0] - 2026-12-25
 
 SignKit 1.3.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
