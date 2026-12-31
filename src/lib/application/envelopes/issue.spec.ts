@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { FakeSentDocumentPdf } from '$lib/application/documents/sent-document-pdf-test-support';
 import { hashAuditEventV3 } from '$lib/domain/audit';
-import type { Envelope } from '$lib/domain/envelope';
+import {
+	canonicalizeIssueRecipients,
+	fingerprintIssueRequest,
+	issueAuditPayloadJson,
+	issueCompletedAuditPayloadJson,
+	validStoredIssueReceipt
+} from '$lib/domain/commands/issue';
+import type { Envelope, Recipient } from '$lib/domain/envelope';
 import type {
 	EnvelopeIssueStore,
 	IssuePreparation,
@@ -206,5 +213,98 @@ describe('EnvelopeIssueApplication', () => {
 		});
 		expect(res).toEqual({ outcome: 'send_budget_exceeded' });
 		expect(store.publishedCommands).toHaveLength(0);
+	});
+
+	it('sorts recipients by deterministic code points and rejects tampered stored receipts', async () => {
+		const sorted = canonicalizeIssueRecipients([
+			{ email: 'b@example.com', name: 'B', role: 'cc', locale: 'en' },
+			{ email: 'a_1@example.com', name: 'A1', role: 'cc', locale: 'en' },
+			{ email: 'a-1@example.com', name: 'A-', role: 'cc', locale: 'en' }
+		]);
+		// '-' (0x2d) < '_' (0x5f) < 'b' (0x62) in UTF-16/Unicode code-point order.
+		expect(sorted.map((entry) => entry.email)).toEqual([
+			'a-1@example.com',
+			'a_1@example.com',
+			'b@example.com'
+		]);
+
+		const recA: Recipient = {
+			id: '01930000-0000-7000-8000-000000000001',
+			envelopeId: ENVELOPE_ID,
+			email: 'a@example.com',
+			name: 'Alice',
+			role: 'cc',
+			locale: 'en',
+			routingOrder: 1,
+			status: 'pending'
+		};
+		const recB: Recipient = {
+			id: '01930000-0000-7000-8000-000000000002',
+			envelopeId: ENVELOPE_ID,
+			email: 'b@example.com',
+			name: 'Bob',
+			role: 'cc',
+			locale: 'ja',
+			routingOrder: 1,
+			status: 'pending'
+		};
+		const issuedAt: string = '2026-12-31T00:02:00.000Z';
+		const issueAuditEventId: string = '01960000-0000-7000-8000-000000000001';
+		const sentDoc = {
+			id: '01950000-0000-7000-8000-000000000001',
+			sha256: 'c'.repeat(64),
+			byteSize: 1024,
+			pageCount: 1
+		};
+		const baseRow = {
+			envelopeId: ENVELOPE_ID,
+			expectedGeneration: 1,
+			commitSha: COMMIT_SHA,
+			documentSetHash: 'd'.repeat(64),
+			documentCount: 1,
+			sentDocumentsJson: JSON.stringify([sentDoc]),
+			requestHash: await fingerprintIssueRequest({
+				expectedGeneration: 1,
+				recipients: [
+					{ email: recA.email, name: recA.name, role: 'cc', locale: 'en', routingOrder: 1 },
+					{ email: recB.email, name: recB.name, role: 'cc', locale: 'ja', routingOrder: 1 }
+				]
+			}),
+			issuedAt,
+			issueAuditEventId,
+			issueAuditPayloadJson: issueAuditPayloadJson({
+				commitSha: COMMIT_SHA,
+				generation: 1,
+				recipients: [
+					{ id: recA.id, role: 'cc', routingOrder: 1 },
+					{ id: recB.id, role: 'cc', routingOrder: 1 }
+				],
+				documentSetHash: 'd'.repeat(64),
+				documentCount: 1,
+				documents: [sentDoc]
+			}),
+			completedAuditPayloadJson: issueCompletedAuditPayloadJson({
+				completedAt: issuedAt,
+				issueAuditEventId,
+				sentCommitSha: COMMIT_SHA
+			})
+		};
+
+		expect(await validStoredIssueReceipt(baseRow, [recA, recB])).toBe(true);
+		// Unsorted recipients must fail closed (never silently re-sorted).
+		expect(await validStoredIssueReceipt(baseRow, [recB, recA])).toBe(false);
+		// Duplicate recipient ID must fail closed.
+		expect(await validStoredIssueReceipt(baseRow, [recA, { ...recB, id: recA.id }])).toBe(false);
+		// Un-normalized email must fail closed.
+		expect(
+			await validStoredIssueReceipt(baseRow, [{ ...recA, email: 'A@example.com' }, recB])
+		).toBe(false);
+		// Malformed sentDocumentsJson must fail closed.
+		expect(
+			await validStoredIssueReceipt(
+				{ ...baseRow, sentDocumentsJson: JSON.stringify([{ ...sentDoc, extra: 1 }]) },
+				[recA, recB]
+			)
+		).toBe(false);
 	});
 });

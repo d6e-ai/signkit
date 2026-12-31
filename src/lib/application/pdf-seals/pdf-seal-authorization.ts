@@ -32,7 +32,14 @@ export type PdfSealAuthorizationPolicy = Pick<
 	| 'validationPolicyId'
 	| 'tsaPolicyId'
 	| 'tsaTrustBundleSha256'
->;
+> & {
+	/**
+	 * Explicit opt-in allowing the managed authorization issuer to sign grants
+	 * for one-way issued envelopes (`envelope.issued` with zero counterparty
+	 * signers and no signing instructions). Defaults to false (fail closed).
+	 */
+	allowOneWayIssuance?: boolean;
+};
 
 export function matchesPdfSealAuthorizationPolicy(
 	request: PdfSealAuthorizationRequest,

@@ -1,7 +1,13 @@
 import type { SentAuditDocument } from '$lib/application/documents/sent-document-pdf';
 import { sha256TextHex } from '$lib/domain/audit';
 import type { Recipient } from '$lib/domain/envelope';
+import { isUuidV7 } from '$lib/ids/uuid-v7';
 import { normalizeRecipientEmail, normalizeRecipientName } from '$lib/domain/recipient-identity';
+
+const SHA256_PATTERN: RegExp = /^[0-9a-f]{64}$/;
+const MAX_SENT_DOCUMENTS: number = 20;
+const MAX_SENT_PDF_BYTES: number = 24 * 1024 * 1024;
+const MAX_SENT_PDF_PAGES: number = 400;
 
 export interface IssueCanonicalRecipient {
 	email: string;
@@ -44,6 +50,11 @@ export interface IssueCompletedAuditPayload {
 	sentCommitSha: string;
 }
 
+/** Deterministic code-point sort (independent of runtime ICU locale). */
+function compareCodePoints(left: string, right: string): number {
+	return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export function canonicalizeIssueRecipients(
 	recipients: readonly IssueRecipientInput[]
 ): readonly IssueCanonicalRecipient[] {
@@ -56,7 +67,7 @@ export function canonicalizeIssueRecipients(
 			routingOrder: 1
 		}))
 		.sort((left: IssueCanonicalRecipient, right: IssueCanonicalRecipient): number =>
-			left.email.localeCompare(right.email)
+			compareCodePoints(left.email, right.email)
 		);
 }
 
@@ -100,6 +111,63 @@ export function issueCompletedAuditPayloadJson(payload: IssueCompletedAuditPaylo
 	});
 }
 
+export function parseSentAuditDocuments(
+	raw: string,
+	expectedCount: number
+): readonly SentAuditDocument[] | null {
+	if (
+		!Number.isSafeInteger(expectedCount) ||
+		expectedCount < 1 ||
+		expectedCount > MAX_SENT_DOCUMENTS
+	) {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!Array.isArray(parsed) || parsed.length !== expectedCount) return null;
+	const seenIds: Set<string> = new Set();
+	const documents: SentAuditDocument[] = [];
+	for (const entry of parsed) {
+		if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+		const keys: string[] = Object.keys(entry);
+		if (keys.length !== 4) return null;
+		const record = entry as Record<string, unknown>;
+		if (
+			typeof record.id !== 'string' ||
+			!isUuidV7(record.id) ||
+			seenIds.has(record.id) ||
+			typeof record.sha256 !== 'string' ||
+			!SHA256_PATTERN.test(record.sha256) ||
+			typeof record.byteSize !== 'number' ||
+			!Number.isSafeInteger(record.byteSize) ||
+			record.byteSize < 1 ||
+			record.byteSize > MAX_SENT_PDF_BYTES ||
+			typeof record.pageCount !== 'number' ||
+			!Number.isSafeInteger(record.pageCount) ||
+			record.pageCount < 1 ||
+			record.pageCount > MAX_SENT_PDF_PAGES
+		) {
+			return null;
+		}
+		seenIds.add(record.id);
+		documents.push({
+			id: record.id,
+			sha256: record.sha256,
+			byteSize: record.byteSize,
+			pageCount: record.pageCount
+		});
+	}
+	return documents;
+}
+
+/**
+ * Verifies a stored durable issue receipt without re-sorting or re-normalizing
+ * its persisted recipients, so corrupted ordering or duplicates fail closed.
+ */
 export async function validStoredIssueReceipt(
 	row: {
 		envelopeId: string;
@@ -116,38 +184,51 @@ export async function validStoredIssueReceipt(
 	},
 	recipients: readonly Recipient[]
 ): Promise<boolean> {
-	if (recipients.some((recipient: Recipient): boolean => recipient.envelopeId !== row.envelopeId)) {
-		return false;
-	}
-	if (
-		recipients.some(
-			(recipient: Recipient): boolean =>
-				recipient.role !== 'cc' || recipient.routingOrder !== 1 || recipient.status !== 'pending'
-		)
-	) {
-		return false;
-	}
-	const canonicalRecipients: readonly IssueCanonicalRecipient[] = canonicalizeIssueRecipients(
-		recipients.map((recipient: Recipient) => ({
+	if (recipients.length > 50) return false;
+	const seenIds: Set<string> = new Set();
+	const seenEmails: Set<string> = new Set();
+	const storedCanonical: IssueCanonicalRecipient[] = [];
+
+	for (let index: number = 0; index < recipients.length; index += 1) {
+		const recipient: Recipient = recipients[index];
+		if (
+			recipient.envelopeId !== row.envelopeId ||
+			!isUuidV7(recipient.id) ||
+			seenIds.has(recipient.id) ||
+			recipient.role !== 'cc' ||
+			recipient.routingOrder !== 1 ||
+			recipient.status !== 'pending' ||
+			recipient.email !== normalizeRecipientEmail(recipient.email) ||
+			recipient.name !== normalizeRecipientName(recipient.name) ||
+			seenEmails.has(recipient.email)
+		) {
+			return false;
+		}
+		if (index > 0 && compareCodePoints(recipients[index - 1].email, recipient.email) >= 0) {
+			return false;
+		}
+		seenIds.add(recipient.id);
+		seenEmails.add(recipient.email);
+		storedCanonical.push({
 			email: recipient.email,
 			name: recipient.name,
 			role: 'cc',
-			locale: recipient.locale
-		}))
-	);
+			locale: recipient.locale,
+			routingOrder: 1
+		});
+	}
+
 	const expectedFingerprint: string = await fingerprintIssueRequest({
 		expectedGeneration: row.expectedGeneration,
-		recipients: canonicalRecipients
+		recipients: storedCanonical
 	});
 	if (row.requestHash !== expectedFingerprint) return false;
 
-	let documents: unknown;
-	try {
-		documents = JSON.parse(row.sentDocumentsJson);
-	} catch {
-		return false;
-	}
-	if (!Array.isArray(documents) || documents.length !== row.documentCount) return false;
+	const documents: readonly SentAuditDocument[] | null = parseSentAuditDocuments(
+		row.sentDocumentsJson,
+		row.documentCount
+	);
+	if (documents === null) return false;
 
 	const expectedIssuePayload: string = issueAuditPayloadJson({
 		commitSha: row.commitSha,
@@ -159,7 +240,7 @@ export async function validStoredIssueReceipt(
 		})),
 		documentSetHash: row.documentSetHash,
 		documentCount: row.documentCount,
-		documents: documents as SentAuditDocument[]
+		documents
 	});
 	if (row.issueAuditPayloadJson !== expectedIssuePayload) return false;
 

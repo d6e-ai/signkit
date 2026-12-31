@@ -800,7 +800,7 @@ const ISSUE_ENVELOPE_REQUEST: Record<string, unknown> = {
 				type: 'object',
 				required: ['email', 'name', 'role', 'locale'],
 				properties: {
-					email: { type: 'string', format: 'email' },
+					email: RECIPIENT_EMAIL,
 					name: { type: 'string', minLength: 1, maxLength: 200 },
 					role: { type: 'string', enum: ['cc'] },
 					locale: { type: 'string', enum: ['en', 'ja'] }
@@ -2352,6 +2352,15 @@ export function openApiDocument(): Record<string, unknown> {
 							content: {
 								'application/json': {
 									schema: { $ref: '#/components/schemas/IssueEnvelopeReceipt' }
+								}
+							}
+						},
+						'400': {
+							description:
+								'Validation error or completion budget exceeded (`urn:signkit:problem:send-completion-budget-exceeded`)',
+							content: {
+								'application/problem+json': {
+									schema: { $ref: '#/components/schemas/ProblemDetail' }
 								}
 							}
 						}

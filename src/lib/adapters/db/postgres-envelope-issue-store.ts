@@ -15,6 +15,13 @@ import { PostgresEnvelopeStore } from './postgres-envelope-store';
 
 type Sql = ReturnType<typeof postgres> | postgres.TransactionSql;
 
+class IssuePublicationIntegrityError extends Error {
+	constructor() {
+		super('Issue publication integrity check failed');
+		this.name = 'IssuePublicationIntegrityError';
+	}
+}
+
 interface AuditHeadRow {
 	id: string;
 	sequence: number | string;
@@ -144,6 +151,19 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 				const fieldCount: number = await this.#countFields(transaction, command.envelopeId);
 				if (fieldCount > 0) return { outcome: 'fields_present' };
 
+				if (
+					command.recipients.length > 50 ||
+					command.recipients.some(
+						(recipient: Recipient): boolean =>
+							recipient.envelopeId !== command.envelopeId ||
+							recipient.role !== 'cc' ||
+							recipient.status !== 'pending' ||
+							recipient.routingOrder !== 1
+					)
+				) {
+					return { outcome: 'integrity_error' };
+				}
+
 				const auditHead: IssueAuditHead | null = await this.#readAuditHead(
 					transaction,
 					command.envelopeId
@@ -185,6 +205,15 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 						ON CONFLICT (envelope_id, commit_sha, document_id) DO NOTHING`;
 				}
 
+				const sentDocumentCountRows = await transaction<FieldCountRow[]>`
+					SELECT COUNT(*)::int AS count FROM envelope_sent_document
+					WHERE envelope_id = ${command.envelopeId} AND commit_sha = ${command.commitSha}`;
+				if (
+					Number(sentDocumentCountRows[0]?.count ?? 0) !== command.sentDocumentSet.documentCount
+				) {
+					throw new IssuePublicationIntegrityError();
+				}
+
 				await transaction`
 					INSERT INTO envelope_sent_document_set (
 						envelope_id, commit_sha, document_set_hash, document_count, created_at
@@ -194,7 +223,7 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 						${command.issuedAt}
 					)`;
 
-				await transaction`
+				const updatedEnvelopeRows = await transaction<{ id: string }[]>`
 					UPDATE envelope
 					SET status = 'completed',
 						sent_commit_sha = ${command.commitSha},
@@ -203,7 +232,11 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 						AND status = 'draft'
 						AND sent_commit_sha IS NULL
 						AND repository_generation = ${command.expectedGeneration}
-						AND repository_head = ${command.commitSha}`;
+						AND repository_head = ${command.commitSha}
+					RETURNING id`;
+				if (updatedEnvelopeRows.length !== 1) {
+					throw new IssuePublicationIntegrityError();
+				}
 
 				await transaction`
 					INSERT INTO audit_event (
@@ -258,6 +291,9 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 				return { outcome: 'published', result: resultFromCommand(command) };
 			});
 		} catch (error: unknown) {
+			if (error instanceof IssuePublicationIntegrityError) {
+				return { outcome: 'integrity_error' };
+			}
 			if (isUniqueViolation(error)) {
 				const raced: Exclude<IssuePreparation, { outcome: 'ready' }> | null =
 					await this.#resolveCommand(this.#sql, command);
@@ -267,7 +303,15 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 					command.expectedGeneration
 				);
 				if (classified.outcome !== 'ready') return publishFromPreparation(classified);
-				return { outcome: 'audit_conflict' };
+				if (
+					classified.auditHead.sequence !== command.expectedAuditSequence ||
+					classified.auditHead.eventHash !== command.previousAuditHash
+				) {
+					return { outcome: 'audit_conflict' };
+				}
+				if (classified.envelope.repositoryHead !== command.commitSha) {
+					return { outcome: 'integrity_error' };
+				}
 			}
 			throw error;
 		}

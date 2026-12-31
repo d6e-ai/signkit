@@ -57,11 +57,11 @@ CREATE TABLE envelope_issue_publish (
     REFERENCES envelope_issue_command(actor_type, actor_id, idempotency_key)
 );
 
--- Pre-publish guard when the command row lands at the start of the D1 batch:
--- verify the target is still an unissued draft at the exact expected commit
--- with no placed fields, then clear any stale pre-reopen draft recipients so
--- the batch can insert the exact CC-only roster before publish. Any failure in
--- the later publish guard rolls the whole D1 batch back together.
+-- Read-only pre-publish guard when the command row lands at the start of the
+-- D1 batch: verify the target is still an unissued draft at the exact expected
+-- commit with no placed fields. Stale pre-reopen recipient cleanup is executed
+-- explicitly inside the D1 batch before inserting the new CC roster, never as
+-- a destructive side effect of inserting the command row alone.
 CREATE TRIGGER envelope_issue_command_prepare
 AFTER INSERT ON envelope_issue_command
 BEGIN
@@ -88,9 +88,6 @@ BEGIN
           AND newer.sequence >= NEW.issue_audit_sequence
       )
   ) THEN RAISE(ABORT, 'envelope issue prepare conflict') END);
-
-  DELETE FROM recipient
-  WHERE envelope_id = NEW.envelope_id;
 END;
 
 CREATE TRIGGER envelope_issue_publish_guard

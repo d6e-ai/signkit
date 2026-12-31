@@ -146,6 +146,9 @@ export class D1EnvelopeIssueStore implements EnvelopeIssueStore {
 					command.completedAuditEventHash,
 					command.completedAuditPayloadJson
 				),
+			this.#database
+				.prepare(`DELETE FROM recipient WHERE envelope_id = ?`)
+				.bind(command.envelopeId),
 			...command.recipients.map((recipient: Recipient) =>
 				this.#database
 					.prepare(

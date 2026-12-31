@@ -81,6 +81,9 @@ export async function issuePdfSealAuthorization(
 			}
 			sentEventHash = instructions.sentEventHash;
 		} else {
+			if (options.policy.allowOneWayIssuance !== true) {
+				return null;
+			}
 			const issuedEvents = completion.auditEvents.filter(
 				(event) => event.eventType === 'envelope.issued'
 			);

@@ -248,6 +248,63 @@ export async function attestExecutedAgreementSources(
 	}
 	const isIssued: boolean = issuedEvents.length === 1;
 	const sentEvent: CompletionEvidenceAuditEvent = sentEvents[0] ?? issuedEvents[0];
+	const anchor: CompletionEvidenceAuditEvent = input.auditEvents[input.auditEvents.length - 1];
+	if (isIssued) {
+		if (
+			sentEvent.sequence !== anchor.sequence - 1 ||
+			anchor.previousHash !== sentEvent.eventHash ||
+			sentEvent.occurredAt !== anchor.occurredAt ||
+			(sentEvent.actorType !== 'user' && sentEvent.actorType !== 'agent') ||
+			anchor.actorType !== sentEvent.actorType ||
+			anchor.actorId !== sentEvent.actorId
+		) {
+			throw new ExecutedPdfIntegrityError(
+				'invalid_document',
+				'One-way completion anchor does not match its attested envelope.issued event'
+			);
+		}
+		const anchorPayload: Record<string, unknown> = requireRecord(
+			payloadsByEventId.get(anchor.id),
+			'Attested completion payload is missing'
+		);
+		if (
+			anchorPayload.issueAuditEventId !== sentEvent.id ||
+			anchorPayload.sentCommitSha !== input.sentCommitSha ||
+			anchorPayload.completedAt !== anchor.occurredAt
+		) {
+			throw new ExecutedPdfIntegrityError(
+				'invalid_document',
+				'One-way completion payload does not match its attested envelope.issued event'
+			);
+		}
+		const allowedPreIssue = new Set([
+			'envelope.created',
+			'draft.revision_created',
+			'envelope.ready',
+			'envelope.fields_placed',
+			'envelope.reopened'
+		]);
+		if (input.auditEvents[0]?.eventType !== 'envelope.created') {
+			throw new ExecutedPdfIntegrityError(
+				'invalid_document',
+				'One-way issued audit chain must start with envelope.created'
+			);
+		}
+		for (const event of input.auditEvents) {
+			if (event.id === sentEvent.id || event.id === anchor.id) continue;
+			if (event.sequence >= sentEvent.sequence || !allowedPreIssue.has(event.eventType)) {
+				throw new ExecutedPdfIntegrityError(
+					'invalid_document',
+					'One-way issued audit chain contains a disallowed event'
+				);
+			}
+		}
+	} else if (anchor.actorType !== 'recipient') {
+		throw new ExecutedPdfIntegrityError(
+			'invalid_document',
+			'Standard signing completion anchor must be a recipient actor'
+		);
+	}
 	const sentPayload: Record<string, unknown> = requireRecord(
 		payloadsByEventId.get(sentEvent.id),
 		isIssued ? 'Attested issue payload is missing' : 'Attested send payload is missing'
@@ -394,6 +451,15 @@ function attestFieldPlacements(
 			);
 		}
 		if (reopenBoundary === null) {
+			if (
+				isIssued &&
+				latestEventBefore(input.auditEvents, 'envelope.ready', sentEvent.sequence) !== null
+			) {
+				throw new ExecutedPdfIntegrityError(
+					'missing_geometry',
+					'One-way issued agreement cannot follow an un-reopened ready event'
+				);
+			}
 			if (input.fieldGeneration === 0) return;
 			throw new ExecutedPdfIntegrityError(
 				'missing_geometry',

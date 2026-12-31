@@ -7,7 +7,11 @@ import {
 	type IssueEnvelopeResult
 } from '$lib/application/envelopes/issue';
 import type { EnvelopeRequestActor } from '$lib/application/envelopes/model';
-import { isValidRecipientEmail, isValidRecipientName } from '$lib/domain/recipient-identity';
+import {
+	isValidRecipientEmail,
+	isValidRecipientName,
+	normalizeRecipientEmail
+} from '$lib/domain/recipient-identity';
 import { authorizeScopedInstanceRequest, type AuthorizedApiActor } from './api-key-authorization';
 import { signkitIdentifierSchema } from './identifier-schema';
 import { problemResponse, type ProblemValidationError } from './problem';
@@ -22,13 +26,11 @@ const idempotencyKeySchema: ZodType<string> = z
 
 const issueRecipientSchema = z
 	.object({
-		email: z
-			.string()
-			.refine((value: string): boolean => isValidRecipientEmail(value.trim().toLowerCase()), {
-				message: 'Recipient email must be a valid address'
-			}),
-		name: z.string().refine((value: string): boolean => isValidRecipientName(value.trim()), {
-			message: 'Recipient name must be non-empty plain text'
+		email: z.string().trim().max(320).refine(isValidRecipientEmail, {
+			message: 'Recipient email must be a valid address'
+		}),
+		name: z.string().trim().max(200).refine(isValidRecipientName, {
+			message: 'Recipient name must be non-empty'
 		}),
 		role: z.literal('cc'),
 		locale: z.enum(['en', 'ja'])
@@ -40,7 +42,22 @@ export const issueSchema = z
 		expectedGeneration: z.number().int().min(1).max(2_147_483_647),
 		recipients: z.array(issueRecipientSchema).max(50).optional()
 	})
-	.strict();
+	.strict()
+	.superRefine((value, context): void => {
+		if (value.recipients === undefined) return;
+		const emails: Set<string> = new Set<string>();
+		for (const [index, recipient] of value.recipients.entries()) {
+			const email: string = normalizeRecipientEmail(recipient.email);
+			if (emails.has(email)) {
+				context.addIssue({
+					code: 'custom',
+					path: ['recipients', index, 'email'],
+					message: 'Recipient email addresses must be unique within an envelope.'
+				});
+			}
+			emails.add(email);
+		}
+	});
 
 interface ResolverContext {
 	locals: App.Locals;
@@ -285,6 +302,8 @@ async function readJsonBody(request: Request): Promise<JsonBodyResult> {
 		}
 	} catch {
 		return { ok: false, reason: 'invalid' };
+	} finally {
+		reader.releaseLock();
 	}
 	const bytes: Uint8Array = new Uint8Array(total);
 	let offset: number = 0;
@@ -299,6 +318,8 @@ async function readJsonBody(request: Request): Promise<JsonBodyResult> {
 		};
 	} catch {
 		return { ok: false, reason: 'invalid' };
+	} finally {
+		reader.releaseLock();
 	}
 }
 

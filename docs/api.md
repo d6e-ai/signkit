@@ -33,7 +33,7 @@ The live OpenAPI 3.1 specification is discoverable at `GET /api/v1/openapi.json`
 
 - **Draft Models**: `DraftWorkspaceSnapshot`, `DocumentSetManifest`, `DocumentSetLeaf`, `MarkdownDocumentLeaf`, `PdfDocumentLeaf`
 - **Envelope Models**: `EnvelopeRecipient`, `EnvelopeField`, `FieldGeometry`
-- **Mutation Requests**: `DraftCommitRequest`, `ReadyEnvelopeRequest`, `PlaceFieldsRequest`, `SendEnvelopeRequest`, `VoidEnvelopeRequest`
+- **Mutation Requests**: `DraftCommitRequest`, `ReadyEnvelopeRequest`, `PlaceFieldsRequest`, `SendEnvelopeRequest`, `IssueEnvelopeRequest`, `VoidEnvelopeRequest`
 - **Mutation Receipts**: `DraftRevisionReceipt`, `ReadyEnvelopeReceipt`, `PlaceFieldsReceipt`, `SendEnvelopeReceipt`, `IssueEnvelopeReceipt`, `VoidEnvelopeReceipt`
 
 The `signkit openapi` CLI command retrieves this document for schema discovery.

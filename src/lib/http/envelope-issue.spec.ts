@@ -120,6 +120,30 @@ describe('createEnvelopeIssueHandler', () => {
 			})
 		);
 		expect(badRole.status).toBe(400);
+
+		const duplicateEmails = await handler(
+			makeEvent({
+				expectedGeneration: 1,
+				recipients: [
+					{ email: 'notify@example.com', name: 'First', role: 'cc', locale: 'en' },
+					{ email: 'NOTIFY@example.com', name: 'Second', role: 'cc', locale: 'ja' }
+				]
+			})
+		);
+		expect(duplicateEmails.status).toBe(400);
+		const duplicateBody = (await duplicateEmails.json()) as {
+			type: string;
+			errors?: Array<{ path: string; message: string }>;
+		};
+		expect(duplicateBody.type).toBe('urn:signkit:problem:validation-error');
+		expect(duplicateBody.errors).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					path: 'recipients.1.email',
+					message: 'Recipient email addresses must be unique within an envelope.'
+				})
+			])
+		);
 		expect(issue).not.toHaveBeenCalled();
 	});
 

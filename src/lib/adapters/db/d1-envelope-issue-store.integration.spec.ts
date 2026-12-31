@@ -1,11 +1,26 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { CompletionArtifactPublicationService } from '$lib/application/completion-artifacts/completion-artifact-service';
+import { SentDocumentPdfService } from '$lib/application/documents/sent-document-pdf';
 import { FakeSentDocumentPdf } from '$lib/application/documents/sent-document-pdf-test-support';
+import { draftArchiveKey } from '$lib/application/drafts/draft-persistence';
 import { EnvelopeIssueApplication } from '$lib/application/envelopes/issue';
 import type { EnvelopeRequestActor } from '$lib/application/envelopes/model';
-import { hashAuditEventV3 } from '$lib/domain/audit';
+import { hashAuditEventV3, sha256TextHex } from '$lib/domain/audit';
+import {
+	DOCUMENT_SET_MANIFEST_PATH,
+	DOCUMENT_SET_SCHEMA,
+	serializeDocumentSet,
+	type DocumentSetManifest
+} from '$lib/domain/document-set';
+import { IsomorphicGitDraftRepository } from '$lib/history/isomorphic-git-repository';
+import { InMemoryObjectStore } from '$lib/ports/object-store-test-support';
+import { D1CompletionArtifactPdfStore } from './d1-completion-artifact-pdf-store';
 import { D1CompletionArtifactStore } from './d1-completion-artifact-store';
+import { D1CompletionDeliveryStore } from './d1-completion-delivery-store';
+import { D1CompletionPdfEvidenceStore } from './d1-completion-pdf-evidence-store';
+import { D1EnvelopeApplicationStore } from './d1-envelope-application-store';
 import { D1EnvelopeIssueStore } from './d1-envelope-issue-store';
 import { D1EnvelopeSentDocumentStore } from './d1-envelope-sent-document-store';
 import { sqliteD1Database } from './sqlite-d1-test-support';
@@ -241,6 +256,251 @@ describe('D1EnvelopeIssueStore SQLite integration', () => {
 				recipients: []
 			});
 			expect(withFields).toEqual({ outcome: 'fields_present' });
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	it('publishes completion artifacts and PDF end-to-end, enqueues webhooks, respects CC delivery eligibility, and clears readyAuditEventId', async () => {
+		const sqlite: DatabaseSync = new DatabaseSync(':memory:');
+		for (const path of MIGRATION_PATHS) sqlite.exec(readFileSync(path, 'utf8'));
+		const database: D1Database = sqliteD1Database(sqlite);
+
+		try {
+			const repository = new IsomorphicGitDraftRepository();
+			const objects = new InMemoryObjectStore();
+			const createdAt: string = '2026-12-31T00:00:00.000Z';
+			const revisedAt: string = '2026-12-31T00:01:00.000Z';
+			const readyAt: string = '2026-12-31T00:01:10.000Z';
+			const reopenedAt: string = '2026-12-31T00:01:20.000Z';
+
+			sqlite.exec(`
+				INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+				VALUES ('${ACTOR.createdByUserId}','owner','active','${createdAt}','${createdAt}');
+				INSERT INTO webhook_endpoint (
+					id, url, description, status, events_json, secret_hash, signing_secret,
+					secret_prefix, created_at, created_by_user_id
+				) VALUES (
+					'01980000-0000-7000-8000-000000000001',
+					'https://hooks.example.com/signkit',
+					'One-way issuance webhook',
+					'active',
+					'["envelope.issued","envelope.completed","envelope.completion_artifact_published"]',
+					'${'a'.repeat(64)}',
+					'${'s'.repeat(48)}',
+					'skwh1_test',
+					'${createdAt}',
+					'${ACTOR.createdByUserId}'
+				);
+			`);
+
+			async function seedDraftEnvelope(
+				envelopeId: string,
+				title: string,
+				withPriorReadyReopen: boolean
+			): Promise<void> {
+				const markdown: string = `# ${title}\n\nIssued electronically.\n`;
+				const manifest: DocumentSetManifest = {
+					schema: DOCUMENT_SET_SCHEMA,
+					documents: [
+						{
+							id: `01950000-0000-7000-8000-${envelopeId.slice(-12)}`,
+							position: 0,
+							kind: 'markdown',
+							title,
+							path: 'documents/certificate.md',
+							contentSha256: await sha256TextHex(markdown)
+						}
+					]
+				};
+				const commit = await repository.commit(
+					null,
+					[
+						{ path: 'documents/certificate.md', content: markdown },
+						{ path: DOCUMENT_SET_MANIFEST_PATH, content: serializeDocumentSet(manifest) }
+					],
+					'Initial certificate',
+					{ id: ACTOR.createdByUserId, name: 'Issuer', email: 'issuer@example.com', type: 'user' }
+				);
+				const archiveKey: string = draftArchiveKey(envelopeId, commit.archiveSha256);
+				await objects.putImmutable(archiveKey, {
+					contentType: 'application/gzip',
+					body: commit.archive,
+					sha256: commit.archiveSha256
+				});
+
+				const h1: string = await hashAuditEventV3(
+					{
+						sequence: 1,
+						eventType: 'envelope.created',
+						actorType: 'user',
+						actorId: ACTOR.createdByUserId,
+						occurredAt: createdAt,
+						payload: { title },
+						previousHash: null
+					},
+					{ envelopeId }
+				);
+				const h2: string = await hashAuditEventV3(
+					{
+						sequence: 2,
+						eventType: 'draft.revision_created',
+						actorType: 'user',
+						actorId: ACTOR.createdByUserId,
+						occurredAt: revisedAt,
+						payload: { commitSha: commit.commitSha, generation: 1 },
+						previousHash: h1
+					},
+					{ envelopeId }
+				);
+
+				sqlite.exec(`
+					INSERT INTO envelope (
+						id, created_by_user_id, title, status, repository_generation, repository_head,
+						repository_archive_key, repository_archive_sha256, field_generation, created_at, updated_at
+					) VALUES (
+						'${envelopeId}','${ACTOR.createdByUserId}','${title}','draft',1,'${commit.commitSha}',
+						'${archiveKey}','${commit.archiveSha256}',${withPriorReadyReopen ? 1 : 0},
+						'${createdAt}','${revisedAt}'
+					);
+					INSERT INTO audit_event (
+						id, envelope_id, sequence, event_type, actor_type, actor_id,
+						payload_json, previous_hash, event_hash, occurred_at, hash_version
+					) VALUES
+						('01960000-0000-7000-8000-${envelopeId.slice(-12)}','${envelopeId}',1,'envelope.created','user','${ACTOR.createdByUserId}','${JSON.stringify({ title })}',NULL,'${h1}','${createdAt}',3),
+						('01960000-0000-7000-8001-${envelopeId.slice(-12)}','${envelopeId}',2,'draft.revision_created','user','${ACTOR.createdByUserId}','${JSON.stringify({ commitSha: commit.commitSha, generation: 1 })}','${h1}','${h2}','${revisedAt}',3);
+				`);
+
+				if (withPriorReadyReopen) {
+					const readyEventId: string = `01960000-0000-7000-8002-${envelopeId.slice(-12)}`;
+					const reopenEventId: string = `01960000-0000-7000-8003-${envelopeId.slice(-12)}`;
+					const readyPayload = {
+						commitSha: commit.commitSha,
+						generation: 1,
+						recipients: [
+							{
+								id: '01930000-0000-7000-8000-000000000099',
+								role: 'signer',
+								routingOrder: 1
+							}
+						]
+					};
+					const h3: string = await hashAuditEventV3(
+						{
+							sequence: 3,
+							eventType: 'envelope.ready',
+							actorType: 'user',
+							actorId: ACTOR.createdByUserId,
+							occurredAt: readyAt,
+							payload: readyPayload,
+							previousHash: h2
+						},
+						{ envelopeId }
+					);
+					const reopenPayload = {
+						readyAuditEventId: readyEventId,
+						commitSha: commit.commitSha,
+						generation: 1,
+						fieldGeneration: 1
+					};
+					const h4: string = await hashAuditEventV3(
+						{
+							sequence: 4,
+							eventType: 'envelope.reopened',
+							actorType: 'user',
+							actorId: ACTOR.createdByUserId,
+							occurredAt: reopenedAt,
+							payload: reopenPayload,
+							previousHash: h3
+						},
+						{ envelopeId }
+					);
+					sqlite.exec(`
+						INSERT INTO audit_event (
+							id, envelope_id, sequence, event_type, actor_type, actor_id,
+							payload_json, previous_hash, event_hash, occurred_at, hash_version
+						) VALUES
+							('${readyEventId}','${envelopeId}',3,'envelope.ready','user','${ACTOR.createdByUserId}','${JSON.stringify(readyPayload)}','${h2}','${h3}','${readyAt}',3),
+							('${reopenEventId}','${envelopeId}',4,'envelope.reopened','user','${ACTOR.createdByUserId}','${JSON.stringify(reopenPayload)}','${h3}','${h4}','${reopenedAt}',3);
+					`);
+				}
+			}
+
+			const zeroEnvId: string = '01920000-0000-7000-8000-000000000061';
+			const ccEnvId: string = '01920000-0000-7000-8000-000000000062';
+			await seedDraftEnvelope(zeroEnvId, 'Zero Recipient Certificate', true);
+			await seedDraftEnvelope(ccEnvId, 'CC Notice Certificate', false);
+
+			const pdfEvidenceStore = new D1CompletionPdfEvidenceStore(database);
+			const sentDocPdfService = new SentDocumentPdfService(objects, repository, pdfEvidenceStore);
+			const issueApp = new EnvelopeIssueApplication(
+				new D1EnvelopeIssueStore(database),
+				sentDocPdfService
+			);
+
+			const zeroIssued = await issueApp.issue(ACTOR, zeroEnvId, {
+				idempotencyKey: 'e2e-zero',
+				expectedGeneration: 1,
+				recipients: []
+			});
+			expect(zeroIssued.outcome).toBe('published');
+
+			// Verify prior envelope.ready is not reported as readyAuditEventId after reopen + issue.
+			const detail = await new D1EnvelopeApplicationStore(database).readDetail(zeroEnvId);
+			expect(detail?.readyAuditEventId).toBeNull();
+
+			const artifactService = new CompletionArtifactPublicationService(
+				new D1CompletionArtifactStore(database),
+				objects,
+				repository,
+				() => new Date('2026-12-31T00:05:00.000Z'),
+				undefined,
+				undefined,
+				new D1CompletionArtifactPdfStore(database),
+				pdfEvidenceStore,
+				new D1EnvelopeSentDocumentStore(database)
+			);
+
+			const firstBatch = await artifactService.publishPendingCompletionArtifacts(10);
+			expect(firstBatch.published).toBe(1);
+			expect(firstBatch.integrityFailed).toBe(0);
+
+			const publishedPdf = await new D1CompletionArtifactPdfStore(
+				database
+			).readCompletionArtifactPdf(zeroEnvId);
+			expect(publishedPdf).not.toBeNull();
+
+			const webhookEvents = sqlite
+				.prepare(`SELECT event_type FROM webhook_outbox WHERE envelope_id = ? ORDER BY rowid ASC`)
+				.all(zeroEnvId) as Array<{ event_type: string }>;
+			expect(webhookEvents.map((row) => row.event_type)).toEqual([
+				'envelope.issued',
+				'envelope.completed',
+				'envelope.completion_artifact_published'
+			]);
+
+			const deliveryStore = new D1CompletionDeliveryStore(database);
+			expect(await deliveryStore.discoverEligibleRecipients(10)).toEqual([]);
+
+			// Now issue the CC envelope and verify 1 completion mail delivery is discovered.
+			const ccIssued = await issueApp.issue(ACTOR, ccEnvId, {
+				idempotencyKey: 'e2e-cc',
+				expectedGeneration: 1,
+				recipients: [{ email: 'observer@example.com', name: 'Observer', role: 'cc', locale: 'ja' }]
+			});
+			expect(ccIssued.outcome).toBe('published');
+
+			const secondBatch = await artifactService.publishPendingCompletionArtifacts(10);
+			expect(secondBatch.published).toBe(1);
+			expect(secondBatch.integrityFailed).toBe(0);
+
+			const eligible = await deliveryStore.discoverEligibleRecipients(10);
+			expect(eligible).toHaveLength(1);
+			expect(eligible[0]).toMatchObject({
+				envelopeId: ccEnvId,
+				recipientEmail: 'observer@example.com',
+				recipientRole: 'cc'
+			});
 		} finally {
 			sqlite.close();
 		}

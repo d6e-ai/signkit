@@ -62,6 +62,12 @@ export const D1_ENVELOPE_DETAIL_RECIPIENT_SQL: string = `SELECT id, email, name,
 export const D1_ENVELOPE_DETAIL_READY_SQL: string = `SELECT id
 				 FROM audit_event
 				 WHERE envelope_id = ? AND event_type = 'envelope.ready'
+					AND NOT EXISTS (
+						SELECT 1 FROM audit_event later
+						WHERE later.envelope_id = audit_event.envelope_id
+							AND later.sequence > audit_event.sequence
+							AND later.event_type IN ('envelope.reopened', 'envelope.issued')
+					)
 				 ORDER BY sequence DESC
 				 LIMIT 1`;
 
