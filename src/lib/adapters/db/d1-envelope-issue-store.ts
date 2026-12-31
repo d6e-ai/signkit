@@ -1,5 +1,5 @@
 import { sentAuditDocuments } from '$lib/application/documents/sent-document-pdf';
-import { validStoredIssueReceipt } from '$lib/domain/commands/issue';
+import { parseStoredIssueRecipients, validStoredIssueReceipt } from '$lib/domain/commands/issue';
 import type { Envelope, Recipient } from '$lib/domain/envelope';
 import type {
 	EnvelopeIssueStore,
@@ -83,8 +83,11 @@ export class D1EnvelopeIssueStore implements EnvelopeIssueStore {
 		const envelope: Envelope | null = await this.#envelopes.findEnvelope(key.envelopeId);
 		if (envelope === null) return { outcome: 'not_found' };
 		if (envelope.status !== 'draft') return { outcome: 'immutable' };
-		if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+		if (envelope.repositoryHead === null && envelope.repositoryGeneration === 0) {
 			return { outcome: 'empty_draft' };
+		}
+		if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+			return { outcome: 'integrity_error' };
 		}
 		if (envelope.repositoryGeneration !== expectedGeneration) {
 			return { outcome: 'generation_conflict' };
@@ -268,8 +271,11 @@ export class D1EnvelopeIssueStore implements EnvelopeIssueStore {
 			return { outcome: 'idempotency_conflict' };
 		}
 		if (!validAuditEvidence(row)) return { outcome: 'integrity_error' };
-		const recipients: readonly Recipient[] | null = parseRecipients(row.recipients_json);
-		if (recipients === null || recipients.length !== row.recipient_count) {
+		const recipients: readonly Recipient[] | null = parseStoredIssueRecipients(
+			row.recipients_json,
+			row.recipient_count
+		);
+		if (recipients === null) {
 			return { outcome: 'integrity_error' };
 		}
 		const validReceipt: boolean = await validStoredIssueReceipt(
@@ -355,44 +361,6 @@ function validAuditEvidence(row: IssueCommandRow): boolean {
 		row.completed_evidence_event_hash === row.completed_audit_event_hash &&
 		row.completed_evidence_occurred_at === row.issued_at
 	);
-}
-
-function parseRecipients(raw: string): readonly Recipient[] | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return null;
-	}
-	if (!Array.isArray(parsed)) return null;
-	const recipients: Recipient[] = [];
-	for (const item of parsed) {
-		if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
-		const candidate = item as Record<string, unknown>;
-		if (
-			typeof candidate.id !== 'string' ||
-			typeof candidate.envelopeId !== 'string' ||
-			typeof candidate.email !== 'string' ||
-			typeof candidate.name !== 'string' ||
-			candidate.role !== 'cc' ||
-			(candidate.locale !== 'en' && candidate.locale !== 'ja') ||
-			candidate.routingOrder !== 1 ||
-			candidate.status !== 'pending'
-		) {
-			return null;
-		}
-		recipients.push({
-			id: candidate.id,
-			envelopeId: candidate.envelopeId,
-			email: candidate.email,
-			name: candidate.name,
-			role: 'cc',
-			locale: candidate.locale,
-			routingOrder: 1,
-			status: 'pending'
-		});
-	}
-	return recipients;
 }
 
 function resultFromCommand(command: PublishIssuedEnvelopeCommand): PublishedIssuedEnvelope {

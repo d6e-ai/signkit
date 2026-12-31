@@ -2,7 +2,12 @@ import type { SentAuditDocument } from '$lib/application/documents/sent-document
 import { sha256TextHex } from '$lib/domain/audit';
 import type { Recipient } from '$lib/domain/envelope';
 import { isUuidV7 } from '$lib/ids/uuid-v7';
-import { normalizeRecipientEmail, normalizeRecipientName } from '$lib/domain/recipient-identity';
+import {
+	isValidRecipientEmail,
+	isValidRecipientName,
+	normalizeRecipientEmail,
+	normalizeRecipientName
+} from '$lib/domain/recipient-identity';
 
 const SHA256_PATTERN: RegExp = /^[0-9a-f]{64}$/;
 const MAX_SENT_DOCUMENTS: number = 20;
@@ -164,6 +169,51 @@ export function parseSentAuditDocuments(
 	return documents;
 }
 
+export function parseStoredIssueRecipients(
+	raw: string,
+	expectedCount: number
+): readonly Recipient[] | null {
+	if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 || expectedCount > 50) {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!Array.isArray(parsed) || parsed.length !== expectedCount) return null;
+	const recipients: Recipient[] = [];
+	for (const item of parsed) {
+		if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+		if (Object.keys(item).length !== 8) return null;
+		const candidate = item as Record<string, unknown>;
+		if (
+			typeof candidate.id !== 'string' ||
+			typeof candidate.envelopeId !== 'string' ||
+			typeof candidate.email !== 'string' ||
+			typeof candidate.name !== 'string' ||
+			candidate.role !== 'cc' ||
+			(candidate.locale !== 'en' && candidate.locale !== 'ja') ||
+			candidate.routingOrder !== 1 ||
+			candidate.status !== 'pending'
+		) {
+			return null;
+		}
+		recipients.push({
+			id: candidate.id,
+			envelopeId: candidate.envelopeId,
+			email: candidate.email,
+			name: candidate.name,
+			role: 'cc',
+			locale: candidate.locale,
+			routingOrder: 1,
+			status: 'pending'
+		});
+	}
+	return recipients;
+}
+
 /**
  * Verifies a stored durable issue receipt without re-sorting or re-normalizing
  * its persisted recipients, so corrupted ordering or duplicates fail closed.
@@ -198,6 +248,8 @@ export async function validStoredIssueReceipt(
 			recipient.role !== 'cc' ||
 			recipient.routingOrder !== 1 ||
 			recipient.status !== 'pending' ||
+			!isValidRecipientEmail(recipient.email) ||
+			!isValidRecipientName(recipient.name) ||
 			recipient.email !== normalizeRecipientEmail(recipient.email) ||
 			recipient.name !== normalizeRecipientName(recipient.name) ||
 			seenEmails.has(recipient.email)

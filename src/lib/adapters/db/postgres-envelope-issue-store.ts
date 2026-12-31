@@ -1,6 +1,6 @@
 import postgres from 'postgres';
 import { sentAuditDocuments } from '$lib/application/documents/sent-document-pdf';
-import { validStoredIssueReceipt } from '$lib/domain/commands/issue';
+import { parseStoredIssueRecipients, validStoredIssueReceipt } from '$lib/domain/commands/issue';
 import type { Envelope, Recipient } from '$lib/domain/envelope';
 import type {
 	EnvelopeIssueStore,
@@ -93,8 +93,11 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 		const envelope: Envelope | null = await this.#envelopes.findEnvelope(key.envelopeId);
 		if (envelope === null) return { outcome: 'not_found' };
 		if (envelope.status !== 'draft') return { outcome: 'immutable' };
-		if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+		if (envelope.repositoryHead === null && envelope.repositoryGeneration === 0) {
 			return { outcome: 'empty_draft' };
+		}
+		if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+			return { outcome: 'integrity_error' };
 		}
 		if (envelope.repositoryGeneration !== expectedGeneration) {
 			return { outcome: 'generation_conflict' };
@@ -138,8 +141,11 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 
 				const envelope = envelopeRows[0];
 				if (envelope.status !== 'draft') return { outcome: 'immutable' };
-				if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+				if (envelope.repositoryHead === null && envelope.repositoryGeneration === 0) {
 					return { outcome: 'empty_draft' };
+				}
+				if (envelope.repositoryHead === null || envelope.repositoryGeneration < 1) {
+					return { outcome: 'integrity_error' };
 				}
 				if (envelope.repositoryGeneration !== command.expectedGeneration) {
 					return { outcome: 'generation_conflict' };
@@ -377,11 +383,15 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 			return { outcome: 'idempotency_conflict' };
 		}
 		if (!validAuditEvidence(row)) return { outcome: 'integrity_error' };
-		const recipients: readonly Recipient[] | null = parseRecipients(row.recipientsJson);
-		if (recipients === null || recipients.length !== row.recipientCount) {
+		const recipients: readonly Recipient[] | null = parseStoredIssueRecipients(
+			row.recipientsJson,
+			row.recipientCount
+		);
+		if (recipients === null) {
 			return { outcome: 'integrity_error' };
 		}
-		const issuedAt: string = toIsoTimestamp(row.issuedAt);
+		const issuedAt: string | null = toIsoTimestamp(row.issuedAt);
+		if (issuedAt === null) return { outcome: 'integrity_error' };
 		const validReceipt: boolean = await validStoredIssueReceipt(
 			{
 				envelopeId: row.envelopeId,
@@ -442,7 +452,14 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 }
 
 function validAuditEvidence(row: IssueCommandRow): boolean {
-	const issuedAt: string = toIsoTimestamp(row.issuedAt);
+	const issuedAt: string | null = toIsoTimestamp(row.issuedAt);
+	const issueEvidenceAt: string | null =
+		row.issueEvidenceOccurredAt === null ? null : toIsoTimestamp(row.issueEvidenceOccurredAt);
+	const completedEvidenceAt: string | null =
+		row.completedEvidenceOccurredAt === null
+			? null
+			: toIsoTimestamp(row.completedEvidenceOccurredAt);
+	if (issuedAt === null || issueEvidenceAt === null || completedEvidenceAt === null) return false;
 	return (
 		row.issueEvidenceEventId === row.issueAuditEventId &&
 		row.issueEvidenceEnvelopeId === row.envelopeId &&
@@ -453,8 +470,7 @@ function validAuditEvidence(row: IssueCommandRow): boolean {
 		row.issueEvidencePayloadJson === row.issueAuditPayloadJson &&
 		row.issueEvidencePreviousHash === row.previousAuditHash &&
 		row.issueEvidenceEventHash === row.issueAuditEventHash &&
-		row.issueEvidenceOccurredAt !== null &&
-		toIsoTimestamp(row.issueEvidenceOccurredAt) === issuedAt &&
+		issueEvidenceAt === issuedAt &&
 		row.completedEvidenceEventId === row.completedAuditEventId &&
 		row.completedEvidenceEnvelopeId === row.envelopeId &&
 		Number(row.completedEvidenceSequence) === Number(row.completedAuditSequence) &&
@@ -464,51 +480,13 @@ function validAuditEvidence(row: IssueCommandRow): boolean {
 		row.completedEvidencePayloadJson === row.completedAuditPayloadJson &&
 		row.completedEvidencePreviousHash === row.issueAuditEventHash &&
 		row.completedEvidenceEventHash === row.completedAuditEventHash &&
-		row.completedEvidenceOccurredAt !== null &&
-		toIsoTimestamp(row.completedEvidenceOccurredAt) === issuedAt
+		completedEvidenceAt === issuedAt
 	);
 }
 
-function toIsoTimestamp(value: Date | string): string {
-	return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
-function parseRecipients(raw: string): readonly Recipient[] | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return null;
-	}
-	if (!Array.isArray(parsed)) return null;
-	const recipients: Recipient[] = [];
-	for (const item of parsed) {
-		if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
-		const candidate = item as Record<string, unknown>;
-		if (
-			typeof candidate.id !== 'string' ||
-			typeof candidate.envelopeId !== 'string' ||
-			typeof candidate.email !== 'string' ||
-			typeof candidate.name !== 'string' ||
-			candidate.role !== 'cc' ||
-			(candidate.locale !== 'en' && candidate.locale !== 'ja') ||
-			candidate.routingOrder !== 1 ||
-			candidate.status !== 'pending'
-		) {
-			return null;
-		}
-		recipients.push({
-			id: candidate.id,
-			envelopeId: candidate.envelopeId,
-			email: candidate.email,
-			name: candidate.name,
-			role: 'cc',
-			locale: candidate.locale,
-			routingOrder: 1,
-			status: 'pending'
-		});
-	}
-	return recipients;
+function toIsoTimestamp(value: Date | string): string | null {
+	const parsed: Date = value instanceof Date ? value : new Date(value);
+	return Number.isFinite(parsed.valueOf()) ? parsed.toISOString() : null;
 }
 
 function isUniqueViolation(error: unknown): boolean {

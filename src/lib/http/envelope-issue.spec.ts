@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type {
-	EnvelopeIssueApplicationPort,
-	IssueEnvelopeResult
+import {
+	InvalidIssueCommandError,
+	type EnvelopeIssueApplicationPort,
+	type IssueEnvelopeResult
 } from '$lib/application/envelopes/issue';
 import { createEnvelopeIssueHandler } from './envelope-issue';
+import { instanceScopedLocals } from './http-handler-test-support';
 
 const ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000001';
 const ISSUE_AUDIT_ID: string = '01960000-0000-7000-8000-000000000010';
@@ -165,5 +167,89 @@ describe('createEnvelopeIssueHandler', () => {
 		const response = await handler(makeEvent({ expectedGeneration: 1 }));
 		expect(response.status).toBe(expectedStatus);
 		expect(response.headers.get('content-type')).toContain('application/problem+json');
+	});
+
+	it('supports human session authentication and normalizes omitted vs empty recipients', async () => {
+		const issue = vi.fn<EnvelopeIssueApplicationPort['issue']>(async () => ({
+			outcome: 'published',
+			result: {
+				envelopeId: ENVELOPE_ID,
+				status: 'completed',
+				generation: 1,
+				commitSha: 'a'.repeat(40),
+				documentSetHash: 'b'.repeat(64),
+				recipients: [],
+				completedAt: '2026-12-31T10:00:00.000Z',
+				issueAuditEventId: ISSUE_AUDIT_ID,
+				completedAuditEventId: COMPLETED_AUDIT_ID
+			}
+		}));
+		const handler = createEnvelopeIssueHandler(() => ({ issue }));
+		const sessionLocals = instanceScopedLocals('active');
+
+		const resOmitted = await handler(
+			makeEvent({ expectedGeneration: 1 }, { locals: sessionLocals })
+		);
+		const resEmpty = await handler(
+			makeEvent({ expectedGeneration: 1, recipients: [] }, { locals: sessionLocals })
+		);
+		expect(resOmitted.status).toBe(200);
+		expect(resEmpty.status).toBe(200);
+		expect(issue).toHaveBeenNthCalledWith(
+			1,
+			{ id: 'user-1', createdByUserId: 'user-1', actorType: 'user' },
+			ENVELOPE_ID,
+			{ idempotencyKey: 'issue-key-1', expectedGeneration: 1, recipients: [] }
+		);
+		expect(issue).toHaveBeenNthCalledWith(
+			2,
+			{ id: 'user-1', createdByUserId: 'user-1', actorType: 'user' },
+			ENVELOPE_ID,
+			{ idempotencyKey: 'issue-key-1', expectedGeneration: 1, recipients: [] }
+		);
+	});
+
+	it('returns 401, 413, 415, 429, and 400 on auth, transport, envelopeId, and domain errors', async () => {
+		const issue = vi.fn<EnvelopeIssueApplicationPort['issue']>(async () => {
+			throw new InvalidIssueCommandError('Domain validation rejected command');
+		});
+		const handler = createEnvelopeIssueHandler(() => ({ issue }));
+
+		const anonymousLocals = {
+			principal: null,
+			instanceMembership: null,
+			bootstrapped: true,
+			identityState: 'anonymous',
+			accessTokenAuthentication: { state: 'absent' },
+			apiKeyAuthentication: { state: 'absent' }
+		} as unknown as App.Locals;
+		expect(
+			(await handler(makeEvent({ expectedGeneration: 1 }, { locals: anonymousLocals }))).status
+		).toBe(401);
+
+		const rateLimitedLocals = {
+			...anonymousLocals,
+			apiKeyAuthentication: { state: 'rate_limited', retryAfterSeconds: 30 }
+		} as unknown as App.Locals;
+		expect(
+			(await handler(makeEvent({ expectedGeneration: 1 }, { locals: rateLimitedLocals }))).status
+		).toBe(429);
+
+		expect(
+			(await handler(makeEvent({ expectedGeneration: 1 }, { contentType: 'text/plain' }))).status
+		).toBe(415);
+
+		expect(
+			(await handler(makeEvent(JSON.stringify({ expectedGeneration: 1, pad: 'x'.repeat(70_000) }))))
+				.status
+		).toBe(413);
+
+		const badIdEvent = makeEvent({ expectedGeneration: 1 });
+		badIdEvent.params.envelopeId = 'not-a-uuid';
+		expect((await handler(badIdEvent)).status).toBe(400);
+
+		const domainErrorResponse = await handler(makeEvent({ expectedGeneration: 1 }));
+		expect(domainErrorResponse.status).toBe(400);
+		expect(issue).toHaveBeenCalledTimes(1);
 	});
 });

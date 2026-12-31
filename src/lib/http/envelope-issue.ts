@@ -13,8 +13,14 @@ import {
 	normalizeRecipientEmail
 } from '$lib/domain/recipient-identity';
 import { authorizeScopedInstanceRequest, type AuthorizedApiActor } from './api-key-authorization';
+import {
+	acceptsJson,
+	readJsonBody,
+	validationErrors,
+	type JsonBodyResult
+} from './bounded-json-body';
 import { signkitIdentifierSchema } from './identifier-schema';
-import { problemResponse, type ProblemValidationError } from './problem';
+import { problemResponse } from './problem';
 
 const MAX_BODY_BYTES: number = 64 * 1024;
 const envelopeIdSchema: ZodType<string> = signkitIdentifierSchema;
@@ -68,8 +74,6 @@ export type EnvelopeIssueApplicationResolver = (
 	context: ResolverContext
 ) => EnvelopeIssueApplicationPort | null | Promise<EnvelopeIssueApplicationPort | null>;
 
-type JsonBodyResult = { ok: true; value: unknown } | { ok: false; reason: 'invalid' | 'too_large' };
-
 export function createEnvelopeIssueHandler(
 	resolveApplication: EnvelopeIssueApplicationResolver
 ): RequestHandler {
@@ -112,7 +116,7 @@ export function createEnvelopeIssueHandler(
 			});
 		}
 
-		const body: JsonBodyResult = await readJsonBody(request);
+		const body: JsonBodyResult = await readJsonBody(request, MAX_BODY_BYTES);
 		if (!body.ok) {
 			return problemResponse(
 				body.reason === 'too_large'
@@ -280,56 +284,6 @@ function issueResponse(result: IssueEnvelopeResult, instance: string): Response 
 	return problemResponse({ ...problems[result.outcome], instance });
 }
 
-async function readJsonBody(request: Request): Promise<JsonBodyResult> {
-	const declared: string | null = request.headers.get('content-length');
-	if (declared !== null && Number.isFinite(Number(declared)) && Number(declared) > MAX_BODY_BYTES) {
-		return { ok: false, reason: 'too_large' };
-	}
-	if (request.body === null) return { ok: false, reason: 'invalid' };
-	const reader: ReadableStreamDefaultReader<Uint8Array> = request.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total: number = 0;
-	try {
-		while (true) {
-			const read: ReadableStreamReadResult<Uint8Array> = await reader.read();
-			if (read.done) break;
-			total += read.value.byteLength;
-			if (total > MAX_BODY_BYTES) {
-				await reader.cancel();
-				return { ok: false, reason: 'too_large' };
-			}
-			chunks.push(read.value);
-		}
-	} catch {
-		return { ok: false, reason: 'invalid' };
-	} finally {
-		reader.releaseLock();
-	}
-	const bytes: Uint8Array = new Uint8Array(total);
-	let offset: number = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	try {
-		return {
-			ok: true,
-			value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown
-		};
-	} catch {
-		return { ok: false, reason: 'invalid' };
-	} finally {
-		reader.releaseLock();
-	}
-}
-
-function acceptsJson(request: Request): boolean {
-	return (
-		request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
-		'application/json'
-	);
-}
-
 function validationProblem(
 	instance: string,
 	detail: string,
@@ -343,13 +297,6 @@ function validationProblem(
 		instance,
 		errors: validationErrors(issues)
 	});
-}
-
-function validationErrors(issues: readonly ZodIssue[]): ProblemValidationError[] {
-	return issues.map((issue: ZodIssue): ProblemValidationError => ({
-		path: issue.path.length === 0 ? '$' : issue.path.join('.'),
-		message: issue.message
-	}));
 }
 
 function errorMessage(error: unknown): string {

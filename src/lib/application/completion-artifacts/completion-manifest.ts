@@ -20,6 +20,10 @@ import {
 	type CompletionAuditChainVerification
 } from './audit-event-integrity';
 import {
+	verifyOneWayIssuedAuditHistory,
+	type OneWayIssuedRecipientDeclaration
+} from './one-way-issue-evidence';
+import {
 	verifySigningInstructionEvidence,
 	type CompletionSigningInstructionEvidence
 } from './signing-instruction-evidence';
@@ -53,15 +57,6 @@ const ISSUED_EVENT_TYPE: string = 'envelope.issued';
 const SIGNED_EVENT_TYPE: string = 'recipient.signed';
 const PLACED_EVENT_TYPE: string = 'envelope.fields_placed';
 const APPROVED_EVENT_TYPE: string = 'recipient.approved';
-const CREATED_EVENT_TYPE: string = 'envelope.created';
-const DRAFT_REVISION_CREATED_EVENT_TYPE: string = 'draft.revision_created';
-const ALLOWED_PRE_ISSUE_EVENT_TYPES: ReadonlySet<string> = new Set([
-	CREATED_EVENT_TYPE,
-	DRAFT_REVISION_CREATED_EVENT_TYPE,
-	READY_EVENT_TYPE,
-	PLACED_EVENT_TYPE,
-	REOPENED_EVENT_TYPE
-]);
 
 export interface CompletionManifestDocument {
 	path?: string;
@@ -351,26 +346,6 @@ function verifyIssuedCompletionEvidence(input: {
 	recipients: readonly CompletionEvidenceRecipient[];
 	fields: readonly CompletionEvidenceField[];
 }): void {
-	const { issuedEvent, anchor } = input;
-	if (
-		issuedEvent.sequence !== anchor.sequence - 1 ||
-		anchor.previousHash !== issuedEvent.eventHash ||
-		issuedEvent.occurredAt !== anchor.occurredAt
-	) {
-		throw new CompletionArtifactIntegrityError(
-			'One-way completion anchor must immediately follow envelope.issued'
-		);
-	}
-	if (issuedEvent.actorType !== 'user' && issuedEvent.actorType !== 'agent') {
-		throw new CompletionArtifactIntegrityError(
-			'envelope.issued actor must be an authenticated operator'
-		);
-	}
-	if (anchor.actorType !== issuedEvent.actorType || anchor.actorId !== issuedEvent.actorId) {
-		throw new CompletionArtifactIntegrityError(
-			'One-way completion anchor actor must match envelope.issued'
-		);
-	}
 	if (input.fields.length !== 0) {
 		throw new CompletionArtifactIntegrityError(
 			'One-way issued envelope must not carry signed field values'
@@ -381,78 +356,23 @@ function verifyIssuedCompletionEvidence(input: {
 			'One-way issued envelope requires a pinned document set hash'
 		);
 	}
-	if (input.auditEvents[0]?.eventType !== CREATED_EVENT_TYPE) {
+
+	const verified = verifyOneWayIssuedAuditHistory({
+		auditEvents: input.auditEvents,
+		payloadsByEventId: input.payloadsByEventId,
+		sentCommitSha: input.sentCommitSha,
+		fieldGeneration: input.fieldGeneration
+	});
+	if (
+		verified.issuedEvent.id !== input.issuedEvent.id ||
+		verified.completedEvent.id !== input.anchor.id
+	) {
 		throw new CompletionArtifactIntegrityError(
-			'One-way issued envelope audit chain must start with envelope.created'
+			'One-way completion anchor does not match its verified envelope.issued event'
 		);
 	}
 
-	let latestReady: CompletionEvidenceAuditEvent | null = null;
-	let latestPlaced: CompletionEvidenceAuditEvent | null = null;
-	let latestReopen: CompletionEvidenceAuditEvent | null = null;
-	for (const event of input.auditEvents) {
-		if (event.id === issuedEvent.id || event.id === anchor.id) continue;
-		if (event.sequence >= issuedEvent.sequence) {
-			throw new CompletionArtifactIntegrityError('Unexpected event recorded after envelope.issued');
-		}
-		if (!ALLOWED_PRE_ISSUE_EVENT_TYPES.has(event.eventType)) {
-			throw new CompletionArtifactIntegrityError(
-				'One-way issued envelope contains a disallowed audit event'
-			);
-		}
-		if (event.eventType === READY_EVENT_TYPE) latestReady = event;
-		if (event.eventType === PLACED_EVENT_TYPE) latestPlaced = event;
-		if (event.eventType === REOPENED_EVENT_TYPE) latestReopen = event;
-	}
-
-	if (latestReopen === null) {
-		if (latestReady !== null || latestPlaced !== null || input.fieldGeneration !== 0) {
-			throw new CompletionArtifactIntegrityError(
-				'One-way issued envelope has un-reopened ready/field state'
-			);
-		}
-	} else {
-		if (
-			(latestReady !== null && latestReady.sequence > latestReopen.sequence) ||
-			(latestPlaced !== null && latestPlaced.sequence > latestReopen.sequence)
-		) {
-			throw new CompletionArtifactIntegrityError(
-				'One-way issued envelope has ready/field activity after its latest reopen'
-			);
-		}
-		const reopenPayload: unknown = input.payloadsByEventId.get(latestReopen.id);
-		if (
-			typeof reopenPayload !== 'object' ||
-			reopenPayload === null ||
-			Array.isArray(reopenPayload)
-		) {
-			throw new CompletionArtifactIntegrityError('Verified envelope.reopened payload is missing');
-		}
-		const reopenRecord = reopenPayload as Record<string, unknown>;
-		if (
-			typeof reopenRecord.readyAuditEventId !== 'string' ||
-			latestReady === null ||
-			reopenRecord.readyAuditEventId !== latestReady.id ||
-			!Number.isSafeInteger(reopenRecord.fieldGeneration) ||
-			(reopenRecord.fieldGeneration as number) < 1 ||
-			reopenRecord.fieldGeneration !== input.fieldGeneration
-		) {
-			throw new CompletionArtifactIntegrityError(
-				'One-way issued envelope fieldGeneration does not match its verified reopen clear'
-			);
-		}
-	}
-
-	const issuedPayload: unknown = input.payloadsByEventId.get(issuedEvent.id);
-	if (typeof issuedPayload !== 'object' || issuedPayload === null || Array.isArray(issuedPayload)) {
-		throw new CompletionArtifactIntegrityError('Verified envelope.issued payload is missing');
-	}
-	const issuedRecord = issuedPayload as Record<string, unknown>;
-	if (issuedRecord.commitSha !== input.sentCommitSha) {
-		throw new CompletionArtifactIntegrityError(
-			'Verified envelope.issued commit does not match sentCommitSha'
-		);
-	}
+	const issuedRecord: Record<string, unknown> = verified.issuedPayload;
 	if (
 		!Array.isArray(issuedRecord.documents) ||
 		issuedRecord.documentCount !== input.documents.length ||
@@ -509,37 +429,14 @@ function verifyIssuedCompletionEvidence(input: {
 		seenDocIds.add(entry.id);
 	}
 
-	const anchorPayload: unknown = input.payloadsByEventId.get(anchor.id);
-	if (typeof anchorPayload !== 'object' || anchorPayload === null || Array.isArray(anchorPayload)) {
-		throw new CompletionArtifactIntegrityError('Verified envelope.completed payload is missing');
-	}
-	const anchorRecord = anchorPayload as Record<string, unknown>;
-	if (
-		anchorRecord.issueAuditEventId !== issuedEvent.id ||
-		anchorRecord.sentCommitSha !== input.sentCommitSha ||
-		anchorRecord.completedAt !== anchor.occurredAt
-	) {
-		throw new CompletionArtifactIntegrityError(
-			'One-way envelope.completed payload does not match its envelope.issued anchor'
-		);
-	}
-
-	const declared: readonly ReadyRecipientDeclaration[] =
-		extractReadyRecipientDeclarations(issuedPayload);
-	const declaredById = new Map<string, ReadyRecipientDeclaration>();
-	for (const entry of declared) {
-		if (entry.role !== 'cc' || entry.routingOrder !== 1) {
-			throw new CompletionArtifactIntegrityError(
-				'One-way envelope.issued declares a non-cc recipient'
-			);
-		}
-		if (declaredById.has(entry.id)) {
-			throw new CompletionArtifactIntegrityError(
-				'envelope.issued audit trail declares the same recipient more than once'
-			);
-		}
-		declaredById.set(entry.id, entry);
-	}
+	const declaredById = new Map<string, OneWayIssuedRecipientDeclaration>(
+		verified.declaredRecipients.map(
+			(entry: OneWayIssuedRecipientDeclaration): [string, OneWayIssuedRecipientDeclaration] => [
+				entry.id,
+				entry
+			]
+		)
+	);
 	if (declaredById.size !== input.recipients.length) {
 		throw new CompletionArtifactIntegrityError(
 			'Recipient evidence does not match the envelope.issued audit trail'
@@ -547,7 +444,7 @@ function verifyIssuedCompletionEvidence(input: {
 	}
 	const seenRecipientIds: Set<string> = new Set();
 	for (const recipient of input.recipients) {
-		const entry: ReadyRecipientDeclaration | undefined = declaredById.get(recipient.id);
+		const entry: OneWayIssuedRecipientDeclaration | undefined = declaredById.get(recipient.id);
 		if (
 			seenRecipientIds.has(recipient.id) ||
 			entry === undefined ||

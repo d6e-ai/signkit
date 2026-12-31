@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseAllowOneWayIssuance } from '../../../../tools/pdf-seal-authority/cloudflare/issuer';
 import { sentPdfObjectKey } from '$lib/application/documents/sent-document-pdf';
 import { hashAuditEventV3, sha256TextHex } from '$lib/domain/audit';
 import { documentSetHash, type DocumentSetManifest } from '$lib/domain/document-set';
@@ -270,7 +271,7 @@ describe('one-way issued completion evidence and PAdES authorization', () => {
 		expect(ccManifest.recipients[0].role).toBe('cc');
 	});
 
-	it('accepts draft -> ready -> fields_placed -> reopen -> issue with fieldGeneration 1', async () => {
+	it('accepts draft -> ready -> fields_placed -> reopen -> issue with realistic fieldGeneration 2, and draft -> ready -> reopen -> revision 2 -> issue', async () => {
 		const { events, docSetHash } = await buildIssuedChain({
 			preIssueEvents: [
 				{
@@ -294,7 +295,7 @@ describe('one-way issued completion evidence and PAdES authorization', () => {
 					payload: {
 						commitSha: COMMIT_SHA,
 						generation: 1,
-						fieldGeneration: 0,
+						fieldGeneration: 1,
 						fields: [
 							{
 								id: FIELD_ID,
@@ -319,19 +320,116 @@ describe('one-way issued completion evidence and PAdES authorization', () => {
 						readyAuditEventId: READY_EVENT_ID,
 						commitSha: COMMIT_SHA,
 						generation: 1,
-						fieldGeneration: 1
+						fieldGeneration: 2
 					}
 				}
 			]
 		});
 
 		const manifest = await buildCompletionManifest(
-			issuedManifestInput(events, docSetHash, { fieldGeneration: 1 })
+			issuedManifestInput(events, docSetHash, { fieldGeneration: 2 })
 		);
 		expect(manifest.fields).toEqual([]);
 		await expect(
-			attestExecutedAgreementSources(executedAgreementInput(events, docSetHash, 1))
+			attestExecutedAgreementSources(executedAgreementInput(events, docSetHash, 2))
 		).resolves.toBeUndefined();
+
+		// Reopen then commit revision 2 before issuing revision 2
+		const commitSha2: string = 'fedcba9876543210fedcba9876543210fedcba98';
+		const rev2Events = await buildChain([
+			{
+				id: '01960000-0000-7000-8000-000000000601',
+				eventType: 'envelope.created',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:00:00.000Z',
+				payload: { title: 'Certificate' }
+			},
+			{
+				id: '01960000-0000-7000-8000-000000000602',
+				eventType: 'draft.revision_created',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:01:00.000Z',
+				payload: { commitSha: COMMIT_SHA, generation: 1 }
+			},
+			{
+				id: READY_EVENT_ID,
+				eventType: 'envelope.ready',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:01:10.000Z',
+				payload: {
+					commitSha: COMMIT_SHA,
+					generation: 1,
+					recipients: [{ id: SIGNER_ID, role: 'signer', routingOrder: 1 }]
+				}
+			},
+			{
+				id: REOPEN_EVENT_ID,
+				eventType: 'envelope.reopened',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:01:20.000Z',
+				payload: {
+					readyAuditEventId: READY_EVENT_ID,
+					commitSha: COMMIT_SHA,
+					generation: 1,
+					fieldGeneration: 1
+				}
+			},
+			{
+				id: '01960000-0000-7000-8000-000000000605',
+				eventType: 'draft.revision_created',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:01:30.000Z',
+				payload: { commitSha: commitSha2, generation: 2 }
+			},
+			{
+				id: ISSUE_EVENT_ID,
+				eventType: 'envelope.issued',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:02:00.000Z',
+				payload: {
+					commitSha: commitSha2,
+					generation: 2,
+					recipients: [],
+					documentSetHash: docSetHash,
+					documentCount: 1,
+					documents: [{ id: DOC_ID, sha256: DOC_SHA, byteSize: 1024, pageCount: 1 }]
+				}
+			},
+			{
+				id: COMPLETED_EVENT_ID,
+				eventType: 'envelope.completed',
+				actorType: 'agent',
+				actorId: AGENT_ID,
+				occurredAt: '2026-12-31T00:02:00.000Z',
+				payload: {
+					completedAt: '2026-12-31T00:02:00.000Z',
+					issueAuditEventId: ISSUE_EVENT_ID,
+					sentCommitSha: commitSha2
+				}
+			}
+		]);
+		const rev2ManifestInput: BuildCompletionManifestInput = {
+			...issuedManifestInput(rev2Events, docSetHash, { fieldGeneration: 1 }),
+			sentCommitSha: commitSha2
+		};
+		await expect(buildCompletionManifest(rev2ManifestInput)).resolves.toBeDefined();
+		const rev2Exec = executedAgreementInput(rev2Events, docSetHash, 1);
+		rev2Exec.sentCommitSha = commitSha2;
+		rev2Exec.sentDocumentSet = {
+			...rev2Exec.sentDocumentSet,
+			commitSha: commitSha2,
+			documents: rev2Exec.sentDocumentSet.documents.map((doc) => ({
+				...doc,
+				commitSha: commitSha2
+			}))
+		};
+		await expect(attestExecutedAgreementSources(rev2Exec)).resolves.toBeUndefined();
 	});
 
 	it('requires explicit policy opt-in (allowOneWayIssuance) for PAdES B-T instance sealing', async () => {
@@ -570,7 +668,7 @@ describe('one-way issued completion evidence and PAdES authorization', () => {
 		).rejects.toThrow(CompletionArtifactIntegrityError);
 		await expect(
 			attestExecutedAgreementSources(executedAgreementInput(forgedStandard, docSetHash))
-		).rejects.toThrow(ExecutedPdfIntegrityError);
+		).rejects.toThrow(CompletionArtifactIntegrityError);
 	});
 
 	it('fails closed when envelope.completed actor or timestamp differs from envelope.issued', async () => {
@@ -591,6 +689,170 @@ describe('one-way issued completion evidence and PAdES authorization', () => {
 			attestExecutedAgreementSources(
 				executedAgreementInput(differentTimestamp.events, differentTimestamp.docSetHash)
 			)
+		).rejects.toThrow(CompletionArtifactIntegrityError);
+	});
+
+	it('fails closed on duplicate envelope.created, tampered reopen commitSha, consecutive reopens, revision while ready, and non-cc issued recipients', async () => {
+		// Duplicate envelope.created
+		const dupCreated = await buildIssuedChain({
+			preIssueEvents: [
+				{
+					id: '01960000-0000-7000-8000-000000000701',
+					eventType: 'envelope.created',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:05.000Z',
+					payload: { title: 'Duplicate' }
+				}
+			]
+		});
+		await expect(
+			buildCompletionManifest(issuedManifestInput(dupCreated.events, dupCreated.docSetHash))
+		).rejects.toThrow(CompletionArtifactIntegrityError);
+		await expect(
+			attestExecutedAgreementSources(
+				executedAgreementInput(dupCreated.events, dupCreated.docSetHash)
+			)
 		).rejects.toThrow(ExecutedPdfIntegrityError);
+
+		// Tampered reopen commitSha rejected by buildCompletionManifest as well as executed-pdf-assembly
+		const badReopenCommit = await buildIssuedChain({
+			preIssueEvents: [
+				{
+					id: READY_EVENT_ID,
+					eventType: 'envelope.ready',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:10.000Z',
+					payload: { commitSha: COMMIT_SHA, generation: 1, recipients: [] }
+				},
+				{
+					id: REOPEN_EVENT_ID,
+					eventType: 'envelope.reopened',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:20.000Z',
+					payload: {
+						readyAuditEventId: READY_EVENT_ID,
+						commitSha: '9'.repeat(40),
+						generation: 1,
+						fieldGeneration: 1
+					}
+				}
+			]
+		});
+		await expect(
+			buildCompletionManifest(
+				issuedManifestInput(badReopenCommit.events, badReopenCommit.docSetHash, {
+					fieldGeneration: 1
+				})
+			)
+		).rejects.toThrow(CompletionArtifactIntegrityError);
+
+		// Consecutive envelope.reopened rejected
+		const consecutiveReopen = await buildIssuedChain({
+			preIssueEvents: [
+				{
+					id: READY_EVENT_ID,
+					eventType: 'envelope.ready',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:10.000Z',
+					payload: { commitSha: COMMIT_SHA, generation: 1, recipients: [] }
+				},
+				{
+					id: REOPEN_EVENT_ID,
+					eventType: 'envelope.reopened',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:20.000Z',
+					payload: {
+						readyAuditEventId: READY_EVENT_ID,
+						commitSha: COMMIT_SHA,
+						generation: 1,
+						fieldGeneration: 1
+					}
+				},
+				{
+					id: '01960000-0000-7000-8000-000000000702',
+					eventType: 'envelope.reopened',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:25.000Z',
+					payload: {
+						readyAuditEventId: READY_EVENT_ID,
+						commitSha: COMMIT_SHA,
+						generation: 1,
+						fieldGeneration: 2
+					}
+				}
+			]
+		});
+		await expect(
+			buildCompletionManifest(
+				issuedManifestInput(consecutiveReopen.events, consecutiveReopen.docSetHash, {
+					fieldGeneration: 2
+				})
+			)
+		).rejects.toThrow(CompletionArtifactIntegrityError);
+
+		// draft.revision_created while ready rejected
+		const revWhileReady = await buildIssuedChain({
+			preIssueEvents: [
+				{
+					id: READY_EVENT_ID,
+					eventType: 'envelope.ready',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:10.000Z',
+					payload: { commitSha: COMMIT_SHA, generation: 1, recipients: [] }
+				},
+				{
+					id: '01960000-0000-7000-8000-000000000703',
+					eventType: 'draft.revision_created',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:15.000Z',
+					payload: { commitSha: COMMIT_SHA, generation: 2 }
+				},
+				{
+					id: REOPEN_EVENT_ID,
+					eventType: 'envelope.reopened',
+					actorType: 'agent',
+					actorId: AGENT_ID,
+					occurredAt: '2026-12-31T00:01:20.000Z',
+					payload: {
+						readyAuditEventId: READY_EVENT_ID,
+						commitSha: COMMIT_SHA,
+						generation: 1,
+						fieldGeneration: 1
+					}
+				}
+			]
+		});
+		await expect(
+			buildCompletionManifest(
+				issuedManifestInput(revWhileReady.events, revWhileReady.docSetHash, { fieldGeneration: 1 })
+			)
+		).rejects.toThrow(CompletionArtifactIntegrityError);
+
+		// Non-cc recipient in envelope.issued rejected directly by attestExecutedAgreementSources
+		const badRecipient = await buildIssuedChain({
+			ccRecipients: [{ id: SIGNER_ID, role: 'signer' as unknown as 'cc', routingOrder: 1 }]
+		});
+		await expect(
+			attestExecutedAgreementSources(
+				executedAgreementInput(badRecipient.events, badRecipient.docSetHash)
+			)
+		).rejects.toThrow(ExecutedPdfIntegrityError);
+	});
+
+	it('parses SEAL_ALLOW_ONE_WAY_ISSUANCE fail-closed in the Cloudflare authority issuer', () => {
+		expect(parseAllowOneWayIssuance(undefined)).toBe(false);
+		expect(parseAllowOneWayIssuance('false')).toBe(false);
+		expect(parseAllowOneWayIssuance('true')).toBe(true);
+		expect(parseAllowOneWayIssuance('yes')).toBeNull();
+		expect(parseAllowOneWayIssuance('1')).toBeNull();
+		expect(parseAllowOneWayIssuance('')).toBeNull();
 	});
 });

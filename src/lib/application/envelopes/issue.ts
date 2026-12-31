@@ -9,7 +9,12 @@ import {
 	type IssueRecipientInput
 } from '$lib/domain/commands/issue';
 import type { Recipient } from '$lib/domain/envelope';
-import { isValidRecipientEmail, isValidRecipientName } from '$lib/domain/recipient-identity';
+import {
+	isValidRecipientEmail,
+	isValidRecipientName,
+	normalizeRecipientEmail,
+	normalizeRecipientName
+} from '$lib/domain/recipient-identity';
 import { newUuidV7, type UuidV7Generator } from '$lib/ids/uuid-v7';
 import type { ImmutableDraftRevision } from '$lib/application/drafts/draft-persistence';
 import {
@@ -226,8 +231,8 @@ function assertIssueInput(
 		if (recipient.role !== 'cc') {
 			throw new InvalidIssueCommandError('Issued envelopes only accept cc recipients');
 		}
-		const normalizedEmail: string = recipient.email.trim().toLowerCase();
-		const normalizedName: string = recipient.name.trim();
+		const normalizedEmail: string = normalizeRecipientEmail(recipient.email);
+		const normalizedName: string = normalizeRecipientName(recipient.name);
 		if (!isValidRecipientEmail(normalizedEmail)) {
 			throw new InvalidIssueCommandError('Recipient email is invalid');
 		}

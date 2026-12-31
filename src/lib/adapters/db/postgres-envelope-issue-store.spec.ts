@@ -412,4 +412,111 @@ describe('PostgresEnvelopeIssueStore', () => {
 			new PostgresEnvelopeIssueStore(nonAuditUniqueDb.client()).publishIssue(command)
 		).rejects.toThrow('duplicate key value');
 	});
+
+	it('returns integrity_error for corrupt repositoryHead/generation mismatch, invalid stored timestamps, and extra recipient keys', async () => {
+		const command = await issueCommand([]);
+		const key: IssueCommandKey = {
+			envelopeId: ENVELOPE_ID,
+			actorType: 'agent',
+			actorId: ACTOR_ID,
+			idempotencyKey: 'pg-issue-1',
+			requestFingerprint: command.requestFingerprint
+		};
+
+		// repositoryHead is null while repositoryGeneration is 1 -> integrity_error (not empty_draft)
+		const corruptHeadDb = new ScriptedPostgres([
+			[],
+			[{ ...draftEnvelopeRow(), repositoryHead: null, repositoryGeneration: 1 }]
+		]);
+		await expect(
+			new PostgresEnvelopeIssueStore(corruptHeadDb.client()).prepareIssue(key, 1)
+		).resolves.toEqual({ outcome: 'integrity_error' });
+
+		// Truly empty draft (null head + generation 0) -> empty_draft
+		const emptyDraftDb = new ScriptedPostgres([
+			[],
+			[{ ...draftEnvelopeRow(), repositoryHead: null, repositoryGeneration: 0 }]
+		]);
+		await expect(
+			new PostgresEnvelopeIssueStore(emptyDraftDb.client()).prepareIssue(key, 1)
+		).resolves.toEqual({ outcome: 'empty_draft' });
+
+		// Invalid stored timestamp in replay -> integrity_error (must not throw RangeError)
+		const badTimestampRow = {
+			envelopeId: ENVELOPE_ID,
+			actorType: 'agent',
+			actorId: ACTOR_ID,
+			requestHash: command.requestFingerprint,
+			expectedGeneration: 1,
+			commitSha: COMMIT_SHA,
+			documentSetHash: command.sentDocumentSet.documentSetHash,
+			documentCount: 1,
+			sentDocumentsJson: JSON.stringify(sentAuditDocuments(command.sentDocumentSet.documents)),
+			recipientCount: 0,
+			recipientsJson: '[]',
+			issuedAt: 'not-a-valid-date',
+			previousAuditHash: command.previousAuditHash,
+			issueAuditEventId: ISSUE_AUDIT_ID,
+			issueAuditSequence: 3,
+			issueAuditEventHash: command.issueAuditEventHash,
+			issueAuditPayloadJson: command.issueAuditPayloadJson,
+			completedAuditEventId: COMPLETED_AUDIT_ID,
+			completedAuditSequence: 4,
+			completedAuditEventHash: command.completedAuditEventHash,
+			completedAuditPayloadJson: command.completedAuditPayloadJson,
+			issueEvidenceEventId: ISSUE_AUDIT_ID,
+			issueEvidenceEnvelopeId: ENVELOPE_ID,
+			issueEvidenceSequence: 3,
+			issueEvidenceEventType: 'envelope.issued',
+			issueEvidenceActorType: 'agent',
+			issueEvidenceActorId: ACTOR_ID,
+			issueEvidencePayloadJson: command.issueAuditPayloadJson,
+			issueEvidencePreviousHash: command.previousAuditHash,
+			issueEvidenceEventHash: command.issueAuditEventHash,
+			issueEvidenceOccurredAt: 'not-a-valid-date',
+			completedEvidenceEventId: COMPLETED_AUDIT_ID,
+			completedEvidenceEnvelopeId: ENVELOPE_ID,
+			completedEvidenceSequence: 4,
+			completedEvidenceEventType: 'envelope.completed',
+			completedEvidenceActorType: 'agent',
+			completedEvidenceActorId: ACTOR_ID,
+			completedEvidencePayloadJson: command.completedAuditPayloadJson,
+			completedEvidencePreviousHash: command.issueAuditEventHash,
+			completedEvidenceEventHash: command.completedAuditEventHash,
+			completedEvidenceOccurredAt: 'not-a-valid-date'
+		};
+		const badTimestampDb = new ScriptedPostgres([[badTimestampRow]]);
+		await expect(
+			new PostgresEnvelopeIssueStore(badTimestampDb.client()).prepareIssue(key, 1)
+		).resolves.toEqual({ outcome: 'integrity_error' });
+
+		// Extra property in stored recipients_json -> integrity_error
+		const extraKeyDb = new ScriptedPostgres([
+			[
+				{
+					...badTimestampRow,
+					issuedAt: ISSUED_AT,
+					issueEvidenceOccurredAt: ISSUED_AT,
+					completedEvidenceOccurredAt: ISSUED_AT,
+					recipientCount: 1,
+					recipientsJson: JSON.stringify([
+						{
+							id: CC_ID,
+							envelopeId: ENVELOPE_ID,
+							email: 'notify@example.com',
+							name: 'Notifier',
+							role: 'cc',
+							locale: 'ja',
+							routingOrder: 1,
+							status: 'pending',
+							unexpected: true
+						}
+					])
+				}
+			]
+		]);
+		await expect(
+			new PostgresEnvelopeIssueStore(extraKeyDb.client()).prepareIssue(key, 1)
+		).resolves.toEqual({ outcome: 'integrity_error' });
+	});
 });

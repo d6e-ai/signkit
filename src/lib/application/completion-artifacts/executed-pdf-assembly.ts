@@ -30,6 +30,7 @@ import type {
 } from '$lib/ports/envelope-sent-document-store';
 import type { ObjectStore } from '$lib/ports/object-store';
 import { verifyCompletionAuditChain } from './audit-event-integrity';
+import { verifyOneWayIssuedAuditHistory } from './one-way-issue-evidence';
 import { verifySigningInstructionEvidence } from './signing-instruction-evidence';
 import {
 	buildExecutedPdf,
@@ -249,66 +250,40 @@ export async function attestExecutedAgreementSources(
 	const isIssued: boolean = issuedEvents.length === 1;
 	const sentEvent: CompletionEvidenceAuditEvent = sentEvents[0] ?? issuedEvents[0];
 	const anchor: CompletionEvidenceAuditEvent = input.auditEvents[input.auditEvents.length - 1];
+	let sentPayload: Record<string, unknown>;
 	if (isIssued) {
-		if (
-			sentEvent.sequence !== anchor.sequence - 1 ||
-			anchor.previousHash !== sentEvent.eventHash ||
-			sentEvent.occurredAt !== anchor.occurredAt ||
-			(sentEvent.actorType !== 'user' && sentEvent.actorType !== 'agent') ||
-			anchor.actorType !== sentEvent.actorType ||
-			anchor.actorId !== sentEvent.actorId
-		) {
-			throw new ExecutedPdfIntegrityError(
-				'invalid_document',
-				'One-way completion anchor does not match its attested envelope.issued event'
-			);
-		}
-		const anchorPayload: Record<string, unknown> = requireRecord(
-			payloadsByEventId.get(anchor.id),
-			'Attested completion payload is missing'
-		);
-		if (
-			anchorPayload.issueAuditEventId !== sentEvent.id ||
-			anchorPayload.sentCommitSha !== input.sentCommitSha ||
-			anchorPayload.completedAt !== anchor.occurredAt
-		) {
-			throw new ExecutedPdfIntegrityError(
-				'invalid_document',
-				'One-way completion payload does not match its attested envelope.issued event'
-			);
-		}
-		const allowedPreIssue = new Set([
-			'envelope.created',
-			'draft.revision_created',
-			'envelope.ready',
-			'envelope.fields_placed',
-			'envelope.reopened'
-		]);
-		if (input.auditEvents[0]?.eventType !== 'envelope.created') {
-			throw new ExecutedPdfIntegrityError(
-				'invalid_document',
-				'One-way issued audit chain must start with envelope.created'
-			);
-		}
-		for (const event of input.auditEvents) {
-			if (event.id === sentEvent.id || event.id === anchor.id) continue;
-			if (event.sequence >= sentEvent.sequence || !allowedPreIssue.has(event.eventType)) {
-				throw new ExecutedPdfIntegrityError(
-					'invalid_document',
-					'One-way issued audit chain contains a disallowed event'
-				);
+		try {
+			const verified = verifyOneWayIssuedAuditHistory({
+				auditEvents: input.auditEvents,
+				payloadsByEventId,
+				sentCommitSha: input.sentCommitSha,
+				fieldGeneration: input.fieldGeneration
+			});
+			sentPayload = verified.issuedPayload;
+		} catch (error: unknown) {
+			if (error instanceof CompletionArtifactIntegrityError) {
+				throw new ExecutedPdfIntegrityError('invalid_document', error.message, { cause: error });
 			}
+			throw error;
 		}
-	} else if (anchor.actorType !== 'recipient') {
-		throw new ExecutedPdfIntegrityError(
-			'invalid_document',
-			'Standard signing completion anchor must be a recipient actor'
+		if (input.fieldGeometry.length !== 0 || input.fields.length !== 0) {
+			throw new ExecutedPdfIntegrityError(
+				'missing_geometry',
+				'One-way issued agreement cannot contain field placements or signed field values'
+			);
+		}
+	} else {
+		if (anchor.actorType !== 'recipient') {
+			throw new ExecutedPdfIntegrityError(
+				'invalid_document',
+				'Standard signing completion anchor must be a recipient actor'
+			);
+		}
+		sentPayload = requireRecord(
+			payloadsByEventId.get(sentEvent.id),
+			'Attested send payload is missing'
 		);
 	}
-	const sentPayload: Record<string, unknown> = requireRecord(
-		payloadsByEventId.get(sentEvent.id),
-		isIssued ? 'Attested issue payload is missing' : 'Attested send payload is missing'
-	);
 	const sentDocuments: readonly SentAuditDocumentDeclaration[] = parseSentDocuments(
 		sentPayload.documents
 	);
@@ -339,12 +314,8 @@ export async function attestExecutedAgreementSources(
 			index
 		);
 	}
-	attestFieldPlacements(input, payloadsByEventId, sentEvent, isIssued);
-	if (isIssued && input.fields.length !== 0) {
-		throw new ExecutedPdfIntegrityError(
-			'missing_geometry',
-			'One-way issued agreement cannot contain signed field values'
-		);
+	if (!isIssued) {
+		attestFieldPlacements(input, payloadsByEventId, sentEvent);
 	}
 	try {
 		await verifySigningInstructionEvidence({
@@ -418,8 +389,7 @@ function attestSentDocument(
 function attestFieldPlacements(
 	input: AssembleExecutedAgreementInput,
 	payloadsByEventId: ReadonlyMap<string, unknown>,
-	sentEvent: CompletionEvidenceAuditEvent,
-	isIssued: boolean
+	sentEvent: CompletionEvidenceAuditEvent
 ): void {
 	if (
 		input.auditEvents.some(
@@ -451,29 +421,14 @@ function attestFieldPlacements(
 			);
 		}
 		if (reopenBoundary === null) {
-			if (
-				isIssued &&
-				latestEventBefore(input.auditEvents, 'envelope.ready', sentEvent.sequence) !== null
-			) {
-				throw new ExecutedPdfIntegrityError(
-					'missing_geometry',
-					'One-way issued agreement cannot follow an un-reopened ready event'
-				);
-			}
 			if (input.fieldGeneration === 0) return;
 			throw new ExecutedPdfIntegrityError(
 				'missing_geometry',
 				'Empty field projection is missing a verified reopen clear for this sent revision'
 			);
 		}
-		attestReopenClearedFields(input, payloadsByEventId, reopenBoundary, sentEvent, isIssued);
+		attestReopenClearedFields(input, payloadsByEventId, reopenBoundary, sentEvent);
 		return;
-	}
-	if (isIssued) {
-		throw new ExecutedPdfIntegrityError(
-			'missing_geometry',
-			'One-way issued agreement cannot have active field placements'
-		);
 	}
 	const placementEvent: CompletionEvidenceAuditEvent = placementEvents.reduce(
 		(
@@ -535,8 +490,7 @@ function attestReopenClearedFields(
 	input: AssembleExecutedAgreementInput,
 	payloadsByEventId: ReadonlyMap<string, unknown>,
 	reopenEvent: CompletionEvidenceAuditEvent,
-	sentEvent: CompletionEvidenceAuditEvent,
-	isIssued: boolean
+	sentEvent: CompletionEvidenceAuditEvent
 ): void {
 	const payload: Record<string, unknown> = requireRecord(
 		payloadsByEventId.get(reopenEvent.id),
@@ -547,14 +501,7 @@ function attestReopenClearedFields(
 		'envelope.ready',
 		sentEvent.sequence
 	);
-	if (isIssued) {
-		if (latestReady !== null && latestReady.sequence > reopenEvent.sequence) {
-			throw new ExecutedPdfIntegrityError(
-				'missing_geometry',
-				'One-way issued agreement cannot follow an un-reopened ready event'
-			);
-		}
-	} else if (latestReady === null || latestReady.sequence <= reopenEvent.sequence) {
+	if (latestReady === null || latestReady.sequence <= reopenEvent.sequence) {
 		throw new ExecutedPdfIntegrityError(
 			'missing_geometry',
 			'Empty field projection is missing a ready event after the verified reopen clear'

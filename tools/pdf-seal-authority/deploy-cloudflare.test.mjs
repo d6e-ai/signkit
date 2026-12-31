@@ -124,7 +124,7 @@ test('a role subset builds, previews and deploys only those roles, with the loca
 	]);
 });
 
-test('an unknown role or location hint is refused before building', async () => {
+test('an unknown role, location hint, or one-way issuance setting is refused before building', async () => {
 	const runCommand = async () => assert.fail('nothing may run');
 	await assert.rejects(deploySealAuthority(manifest, { only: ['signer'], runCommand }), /subset/);
 	await assert.rejects(deploySealAuthority(manifest, { only: [], runCommand }), /subset/);
@@ -134,4 +134,27 @@ test('an unknown role or location hint is refused before building', async () => 
 			{ runCommand }
 		)
 	);
+	await assert.rejects(
+		deploySealAuthority(
+			{ ...manifest, settings: { ...manifest.settings, SEAL_ALLOW_ONE_WAY_ISSUANCE: 'yes' } },
+			{ runCommand }
+		)
+	);
+});
+
+test('SEAL_ALLOW_ONE_WAY_ISSUANCE passes through to issuer builds when explicitly enabled', async () => {
+	const seen = [];
+	await deploySealAuthority(
+		{ ...manifest, settings: { ...manifest.settings, SEAL_ALLOW_ONE_WAY_ISSUANCE: 'true' } },
+		{
+			only: ['issuer'],
+			source: {},
+			runCommand: async (args, { env }) => {
+				if (basename(args[0]) === 'build-cloudflare.mjs') {
+					seen.push(env.SEAL_ALLOW_ONE_WAY_ISSUANCE);
+				}
+			}
+		}
+	);
+	assert.deepEqual(seen, ['true']);
 });

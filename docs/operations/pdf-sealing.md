@@ -154,7 +154,8 @@ deploy the validator to a separately administered account and connect to it over
 		"SEAL_EVIDENCE_BUCKET": "<evidence R2 name>",
 		"SEAL_LEDGER_DB_ID": "<separate replay D1 ID>",
 		"SEAL_RESULT_BUCKET": "<private result R2 name>",
-		"SEAL_LOCATION_HINT": "<optional Durable Object location hint, such as apac-se>"
+		"SEAL_LOCATION_HINT": "<optional Durable Object location hint, such as apac-se>",
+		"SEAL_ALLOW_ONE_WAY_ISSUANCE": "false"
 	},
 	"deploy": {
 		"issuer": { "tokenEnv": "CF_ISSUER_DEPLOY_TOKEN" },
@@ -164,6 +165,12 @@ deploy the validator to a separately administered account and connect to it over
 	}
 }
 ```
+
+`SEAL_ALLOW_ONE_WAY_ISSUANCE` is optional and defaults to `"false"` (fail-closed): only envelopes
+completed through counterparty signing instructions are authorized by default. Set it to `"true"`
+only on an authority whose certificate and `SEAL_POLICY_ID` are explicitly approved to seal
+operator-issued one-way envelopes (`POST /api/v1/envelopes/{envelopeId}/issue`). Any value other
+than `"true"` or `"false"` fails closed before signing.
 
 The engine and validator containers run where their Durable Objects live. Without
 `SEAL_LOCATION_HINT`, each object was created near its first request and stays there; Cloudflare
