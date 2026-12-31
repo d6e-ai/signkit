@@ -295,6 +295,7 @@ collection are processed through protected endpoints:
 | `POST /api/v1/system/completion-deliveries/drain`        | completion notifications and read-only artifact access grants              |
 | `POST /api/v1/system/completion-deliveries/reseal-sweep` | migrates outstanding completion token ciphertext onto the active key       |
 | `POST /api/v1/system/instance-display/maintain`          | expires member/invitation display rows and reseals previous-key ciphertext |
+| `POST /api/v1/system/dashboard-search/backfill`          | backfills portable Unicode search keys for pre-migration non-ASCII rows    |
 | `POST /api/v1/system/envelopes/expiry-drain`             | transitions lapsed `sent`/`in_progress` envelopes to `expired`             |
 | `POST /api/v1/system/webhooks/drain`                     | signed webhook deliveries                                                  |
 | `POST /api/v1/system/objects/orphan-sweep`               | deletes unreferenced object-store uploads older than 24 hours              |
@@ -315,6 +316,7 @@ for path in \
   /api/v1/system/completion-deliveries/drain \
   /api/v1/system/completion-deliveries/reseal-sweep \
   /api/v1/system/instance-display/maintain \
+  /api/v1/system/dashboard-search/backfill \
   /api/v1/system/envelopes/expiry-drain \
   /api/v1/system/webhooks/drain \
   /api/v1/system/objects/orphan-sweep

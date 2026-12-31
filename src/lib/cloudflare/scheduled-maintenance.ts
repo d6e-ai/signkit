@@ -60,6 +60,10 @@ export const PRIMARY_MAINTENANCE_JOBS: readonly ScheduledMaintenanceJob[] = [
 	{
 		name: 'instance display maintain',
 		path: '/api/v1/system/instance-display/maintain'
+	},
+	{
+		name: 'dashboard search backfill',
+		path: '/api/v1/system/dashboard-search/backfill'
 	}
 ];
 

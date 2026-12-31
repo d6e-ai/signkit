@@ -1,6 +1,7 @@
 import { d1EnvelopeFromRow, type D1EnvelopeRow } from './d1-envelope-store';
 import { toPublicEnvelope } from '$lib/application/envelopes/model';
 import { encodeDashboardCursor } from '$lib/application/dashboard/cursor';
+import { escapeLikePattern, normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	DashboardCounts,
 	DashboardItem,
@@ -104,16 +105,32 @@ function bucketClause(
 	}
 }
 
-function queryClause(envelopeAlias: string, params: Params, pattern: string | null): string | null {
-	if (pattern === null) return null;
-	const titlePlaceholder: string = params.add(pattern);
-	const namePlaceholder: string = params.add(pattern);
-	const emailPlaceholder: string = params.add(pattern);
-	return `(LOWER(${envelopeAlias}.title) LIKE LOWER(${titlePlaceholder}) ESCAPE '\\' OR EXISTS (
-		SELECT 1 FROM recipient r2
-		WHERE r2.envelope_id = ${envelopeAlias}.id
-			AND (LOWER(r2.name) LIKE LOWER(${namePlaceholder}) ESCAPE '\\' OR LOWER(r2.email) LIKE LOWER(${emailPlaceholder}) ESCAPE '\\')
-	))`;
+interface SearchPatterns {
+	folded: string;
+	raw: string;
+}
+
+function queryClause(
+	envelopeAlias: string,
+	params: Params,
+	patterns: SearchPatterns | null
+): string | null {
+	if (patterns === null) return null;
+	const foldedPlaceholder: string = params.add(patterns.folded);
+	const rawPlaceholder: string = params.add(patterns.raw);
+	return `(
+		(${envelopeAlias}.title_search IS NOT NULL AND ${envelopeAlias}.title_search LIKE ${foldedPlaceholder} ESCAPE '\\')
+		OR (${envelopeAlias}.title_search IS NULL AND LOWER(${envelopeAlias}.title) LIKE LOWER(${rawPlaceholder}) ESCAPE '\\')
+		OR EXISTS (
+			SELECT 1 FROM recipient r2
+			WHERE r2.envelope_id = ${envelopeAlias}.id
+				AND (
+					(r2.name_search IS NOT NULL AND r2.name_search LIKE ${foldedPlaceholder} ESCAPE '\\')
+					OR (r2.name_search IS NULL AND LOWER(r2.name) LIKE LOWER(${rawPlaceholder}) ESCAPE '\\')
+					OR LOWER(r2.email) LIKE ${foldedPlaceholder} ESCAPE '\\'
+				)
+		)
+	)`;
 }
 
 /** Decoded keyset position: never a database lookup, so a mutated or deleted anchor cannot shift the page. */
@@ -126,10 +143,6 @@ function cursorClause(
 	const updatedAtPlaceholder: string = params.add(cursor.updatedAt);
 	const idPlaceholder: string = params.add(cursor.id);
 	return `(${envelopeAlias}.updated_at < ${updatedAtPlaceholder} OR (${envelopeAlias}.updated_at = ${updatedAtPlaceholder} AND ${envelopeAlias}.id < ${idPlaceholder}))`;
-}
-
-function escapeLike(value: string): string {
-	return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
 function toRecipientSummary(
@@ -174,7 +187,13 @@ export class D1DashboardStore implements DashboardStore {
 	constructor(private readonly database: D1Database) {}
 
 	async readDashboard(actor: DashboardActor, query: DashboardStoreQuery): Promise<DashboardPage> {
-		const pattern: string | null = query.query === null ? null : `%${escapeLike(query.query)}%`;
+		const patterns: SearchPatterns | null =
+			query.query === null
+				? null
+				: {
+						folded: `%${escapeLikePattern(normalizeSearchText(query.query))}%`,
+						raw: `%${escapeLikePattern(query.query)}%`
+					};
 
 		// Whole-instance badge counts are an intentionally independent
 		// aggregate: they must reflect every envelope regardless of the
@@ -212,7 +231,7 @@ export class D1DashboardStore implements DashboardStore {
 		const rowsParams: Params = new Params();
 		const pageClauses: string[] = [
 			bucketClause('e', query.view, rowsParams, actor.email),
-			queryClause('e', rowsParams, pattern),
+			queryClause('e', rowsParams, patterns),
 			cursorClause('e', rowsParams, query.cursor)
 		].filter((clause): clause is string => clause !== null);
 		const pageWhereSql: string =

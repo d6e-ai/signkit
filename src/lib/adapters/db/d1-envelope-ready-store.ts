@@ -1,5 +1,6 @@
 import { validStoredReadyReceipt } from '$lib/domain/commands/ready';
 import type { Envelope, Recipient, RecipientRole, RecipientStatus } from '$lib/domain/envelope';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	EnvelopeReadyStore,
 	PublishReadyEnvelopeCommand,
@@ -108,17 +109,18 @@ export class D1EnvelopeReadyStore implements EnvelopeReadyStore {
 				this.#database
 					.prepare(
 						`INSERT INTO recipient (
-							id, envelope_id, email, name, role, locale,
+							id, envelope_id, email, name, name_search, role, locale,
 							routing_order, status, capability_hash, capability_expires_at,
 							capability_revoked_at, created_at, updated_at, signature_display_name,
 							signer_change_allowed
-						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)`
+						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)`
 					)
 					.bind(
 						recipient.id,
 						recipient.envelopeId,
 						recipient.email,
 						recipient.name,
+						normalizeSearchText(recipient.name),
 						recipient.role,
 						recipient.locale,
 						recipient.routingOrder,

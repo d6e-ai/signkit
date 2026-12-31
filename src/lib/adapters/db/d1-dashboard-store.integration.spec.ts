@@ -1,11 +1,36 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { normalizeRecipientEmail } from '$lib/domain/recipient-identity';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type { EnvelopeStatus, RecipientRole, RecipientStatus } from '$lib/domain/envelope';
 import { decodeDashboardCursor, encodeDashboardCursor } from '$lib/application/dashboard/cursor';
+import { EnvelopeApplication } from '$lib/application/envelopes/service';
+import { EnvelopeReadyApplication } from '$lib/application/envelopes/ready';
 import type { DashboardActor, DashboardStoreQuery } from '$lib/ports/dashboard-store';
+import { backfillD1DashboardSearchKeys } from './d1-dashboard-search-backfill';
 import { D1DashboardStore } from './d1-dashboard-store';
-import { applyD1Migrations, sqliteD1Database } from './sqlite-d1-test-support';
+import { D1EnvelopeApplicationStore } from './d1-envelope-application-store';
+import { D1EnvelopeReadyStore } from './d1-envelope-ready-store';
+import { D1RecipientSignerChangeStore } from './d1-recipient-signer-change-store';
+import {
+	AUDIT_HASH,
+	AUDIT_ID,
+	changeInput,
+	COMMIT_SHA,
+	ENVELOPE_ID as SIGNER_CHANGE_ENVELOPE_ID,
+	NOW as SIGNER_CHANGE_NOW,
+	OUTBOX_ID,
+	RECIPIENT_ID as SIGNER_CHANGE_RECIPIENT_ID,
+	SENT_AT,
+	seedValues,
+	signerChangeApplication
+} from './recipient-signer-change-test-support';
+import {
+	applyD1MigrationInTransaction,
+	applyD1Migrations,
+	applyD1MigrationsThrough,
+	sqliteD1Database
+} from './sqlite-d1-test-support';
 
 const CALLER: DashboardActor = { email: 'caller@example.com' };
 const BASE_TIME: number = Date.parse('2026-09-11T00:00:00.000Z');
@@ -50,24 +75,33 @@ function createFixtureSqlite(envelopes: readonly EnvelopeFixture[]): DatabaseSyn
 		sqlite
 			.prepare(
 				`INSERT INTO envelope (
-					id, created_by_user_id, title, status, repository_generation, repository_head,
+					id, created_by_user_id, title, title_search, status, repository_generation, repository_head,
 					repository_archive_key, repository_archive_sha256, created_at, updated_at
-				) VALUES (?, 'user-1', ?, ?, 1, 'sha-1', 'archives/a.git.gz', ?, ?, ?)`
+				) VALUES (?, 'user-1', ?, ?, ?, 1, 'sha-1', 'archives/a.git.gz', ?, ?, ?)`
 			)
-			.run(envelope.id, envelope.title, envelope.status, 'a'.repeat(64), updatedAt, updatedAt);
+			.run(
+				envelope.id,
+				envelope.title,
+				normalizeSearchText(envelope.title),
+				envelope.status,
+				'a'.repeat(64),
+				updatedAt,
+				updatedAt
+			);
 		for (const recipient of envelope.recipients) {
 			sqlite
 				.prepare(
 					`INSERT INTO recipient (
-						id, envelope_id, email, name, role, locale, routing_order, status,
+						id, envelope_id, email, name, name_search, role, locale, routing_order, status,
 						created_at, updated_at
-					) VALUES (?, ?, ?, ?, ?, 'en', ?, ?, ?, ?)`
+					) VALUES (?, ?, ?, ?, ?, ?, 'en', ?, ?, ?, ?)`
 				)
 				.run(
 					recipient.id,
 					envelope.id,
 					recipient.email,
 					recipient.name,
+					normalizeSearchText(recipient.name),
 					recipient.role,
 					recipient.routingOrder,
 					recipient.status,
@@ -820,5 +854,533 @@ describe('D1DashboardStore', () => {
 		// Generous but meaningful: page-bounded recipient work is independent
 		// of the 2,000 off-page recipient rows, so this stays fast regardless.
 		expect(elapsedMs).toBeLessThan(500);
+	});
+
+	it('matches exact and cross-case accented Latin, NFD/NFC equivalents, Japanese, mixed scripts, Turkish I/İ/ı, and escaped metacharacters', async () => {
+		const accentedId: string = uuid(950);
+		const japaneseMixedId: string = uuid(951);
+		const turkishDottedId: string = uuid(952);
+		const turkishAsciiId: string = uuid(953);
+		const turkishDotlessId: string = uuid(954);
+		const metacharId: string = uuid(955);
+		const metacharDecoyId: string = uuid(956);
+
+		const database = createFixtureDatabase([
+			{
+				id: accentedId,
+				status: 'draft',
+				title: 'ÜBERPRÜFUNG Protokoll',
+				updatedAtOffsetSeconds: 10,
+				recipients: [
+					{
+						id: uuid(9501),
+						email: 'elodie@example.com',
+						name: 'ÉLODIE Moreau',
+						role: 'signer',
+						routingOrder: 1,
+						status: 'pending'
+					}
+				]
+			},
+			{
+				id: japaneseMixedId,
+				status: 'draft',
+				title: '2026年度 NDA (Überprüfung) — 契約書 パートナー',
+				updatedAtOffsetSeconds: 11,
+				recipients: [
+					{
+						id: uuid(9511),
+						email: 'sato@example.com',
+						name: '佐藤 がんばる',
+						role: 'signer',
+						routingOrder: 1,
+						status: 'pending'
+					}
+				]
+			},
+			{
+				id: turkishDottedId,
+				status: 'draft',
+				title: 'İstanbul Sözleşmesi',
+				updatedAtOffsetSeconds: 12,
+				recipients: []
+			},
+			{
+				id: turkishAsciiId,
+				status: 'draft',
+				title: 'Istanbul Işık Agreement',
+				updatedAtOffsetSeconds: 13,
+				recipients: []
+			},
+			{
+				id: turkishDotlessId,
+				status: 'draft',
+				title: 'ışık kaydı',
+				updatedAtOffsetSeconds: 14,
+				recipients: []
+			},
+			{
+				id: metacharId,
+				status: 'draft',
+				title: '50%_ÜBERPRÜFUNG\\契約書',
+				updatedAtOffsetSeconds: 15,
+				recipients: []
+			},
+			{
+				id: metacharDecoyId,
+				status: 'draft',
+				title: 'xx50xxüberprüfungxx契約書',
+				updatedAtOffsetSeconds: 16,
+				recipients: []
+			}
+		]);
+		const store = new D1DashboardStore(database);
+
+		// Cross-case and NFD/NFC accented Latin title and recipient name.
+		for (const text of ['Überprüfung', 'überprüfung', 'ÜBERPRÜFUNG', 'U\u0308berpru\u0308fung']) {
+			const page = await store.readDashboard(CALLER, query({ query: text }));
+			expect(page.items.map((item) => item.envelope.id).sort()).toEqual(
+				[accentedId, japaneseMixedId, metacharId, metacharDecoyId].sort()
+			);
+		}
+		for (const text of ['Élodie', 'élodie', 'ÉLODIE', 'e\u0301lodie']) {
+			const page = await store.readDashboard(CALLER, query({ query: text }));
+			expect(page.items.map((item) => item.envelope.id)).toEqual([accentedId]);
+		}
+		// Diacritics are preserved (not stripped).
+		const stripped = await store.readDashboard(CALLER, query({ query: 'uberprufung' }));
+		expect(stripped.items).toHaveLength(0);
+
+		// Japanese and mixed scripts, including NFD voiced kana equivalence.
+		const byKanaNfd = await store.readDashboard(CALLER, query({ query: 'ハ\u309Aートナー' }));
+		expect(byKanaNfd.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+		const byRecipientNfd = await store.readDashboard(CALLER, query({ query: 'か\u3099んばる' }));
+		expect(byRecipientNfd.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+		const byMixed = await store.readDashboard(
+			CALLER,
+			query({ query: '2026年度 nda (überprüfung)' })
+		);
+		expect(byMixed.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+
+		// Turkish dotted/dotless I under locale-neutral Unicode default lowercasing.
+		const byTurkishDotted = await store.readDashboard(CALLER, query({ query: 'İstanbul' }));
+		expect(byTurkishDotted.items.map((item) => item.envelope.id)).toEqual([turkishDottedId]);
+		const byTurkishDottedDecomposed = await store.readDashboard(
+			CALLER,
+			query({ query: 'i\u0307stanbul' })
+		);
+		expect(byTurkishDottedDecomposed.items.map((item) => item.envelope.id)).toEqual([
+			turkishDottedId
+		]);
+		const byAsciiIstanbul = await store.readDashboard(CALLER, query({ query: 'istanbul' }));
+		expect(byAsciiIstanbul.items.map((item) => item.envelope.id)).toEqual([turkishAsciiId]);
+		const byAsciiIsik = await store.readDashboard(CALLER, query({ query: 'IŞıK' }));
+		expect(byAsciiIsik.items.map((item) => item.envelope.id)).toEqual([turkishAsciiId]);
+		const byDotlessIsik = await store.readDashboard(CALLER, query({ query: 'ışık' }));
+		expect(byDotlessIsik.items.map((item) => item.envelope.id)).toEqual([turkishDotlessId]);
+		const byAllCapsIsik = await store.readDashboard(CALLER, query({ query: 'IŞIK' }));
+		expect(byAllCapsIsik.items).toHaveLength(0);
+
+		// Escaped metacharacters combined with cross-case Unicode.
+		const byMeta = await store.readDashboard(CALLER, query({ query: '50%_überprüfung\\契約書' }));
+		expect(byMeta.items.map((item) => item.envelope.id)).toEqual([metacharId]);
+	});
+
+	it('upgrades pre-migration rows safely, keeps exact pre-backfill fallback, and backfills non-ASCII rows idempotently with CAS', async () => {
+		const sqlite = new DatabaseSync(':memory:');
+		applyD1MigrationsThrough(sqlite, 'migrations/d1/0064_instance_invitation_console_brand.sql');
+		const at: string = isoAt(0);
+		sqlite
+			.prepare(
+				`INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+				 VALUES ('user-1', 'owner', 'active', ?, ?)`
+			)
+			.run(at, at);
+
+		const asciiId: string = uuid(960);
+		const unicodeId1: string = uuid(961);
+		const unicodeId2: string = uuid(962);
+		for (const row of [
+			{ id: asciiId, title: 'Master ASCII Agreement', offset: 1 },
+			{ id: unicodeId1, title: 'ÜBERPRÜFUNG 契約書', offset: 2 },
+			{ id: unicodeId2, title: 'İstanbul Sözleşmesi', offset: 3 }
+		]) {
+			const ts: string = isoAt(row.offset);
+			sqlite
+				.prepare(
+					`INSERT INTO envelope (
+						id, created_by_user_id, title, status, repository_generation, repository_head,
+						repository_archive_key, repository_archive_sha256, created_at, updated_at
+					) VALUES (?, 'user-1', ?, 'draft', 1, 'sha-1', 'archives/a.git.gz', ?, ?, ?)`
+				)
+				.run(row.id, row.title, 'a'.repeat(64), ts, ts);
+		}
+		sqlite
+			.prepare(
+				`INSERT INTO recipient (
+					id, envelope_id, email, name, role, locale, routing_order, status,
+					created_at, updated_at
+				) VALUES (?, ?, 'elodie@example.com', 'ÉLODIE', 'signer', 'en', 1, 'pending', ?, ?)`
+			)
+			.run(uuid(9611), unicodeId1, at, at);
+
+		applyD1MigrationInTransaction(sqlite, 'migrations/d1/0065_dashboard_search_keys.sql');
+
+		// Printable ASCII rows are backfilled immediately by the migration; non-ASCII rows stay NULL.
+		const afterMigration = sqlite
+			.prepare('SELECT id, title_search FROM envelope ORDER BY id ASC')
+			.all() as { id: string; title_search: string | null }[];
+		expect(afterMigration).toEqual([
+			{ id: asciiId, title_search: 'master ascii agreement' },
+			{ id: unicodeId1, title_search: null },
+			{ id: unicodeId2, title_search: null }
+		]);
+
+		const database = sqliteD1Database(sqlite);
+		const store = new D1DashboardStore(database);
+
+		// Before Unicode backfill runs, exact Unicode searches still work via the NULL fallback.
+		const preBackfillExact = await store.readDashboard(CALLER, query({ query: 'ÜBERPRÜFUNG' }));
+		expect(preBackfillExact.items.map((item) => item.envelope.id)).toEqual([unicodeId1]);
+		const preBackfillRecipient = await store.readDashboard(CALLER, query({ query: 'ÉLODIE' }));
+		expect(preBackfillRecipient.items.map((item) => item.envelope.id)).toEqual([unicodeId1]);
+
+		// Bounded backfill processes one row per batch, reporting hasMore until complete.
+		const firstBatch = await backfillD1DashboardSearchKeys(database, { batchSize: 1 });
+		expect(firstBatch).toEqual({
+			scanned: 2,
+			succeeded: 2,
+			envelopesUpdated: 1,
+			recipientsUpdated: 1,
+			hasMore: true
+		});
+
+		const secondBatch = await backfillD1DashboardSearchKeys(database, { batchSize: 1 });
+		expect(secondBatch).toEqual({
+			scanned: 1,
+			succeeded: 1,
+			envelopesUpdated: 1,
+			recipientsUpdated: 0,
+			hasMore: false
+		});
+
+		// Idempotent rerun is a no-op.
+		const thirdBatch = await backfillD1DashboardSearchKeys(database, { batchSize: 10 });
+		expect(thirdBatch).toEqual({
+			scanned: 0,
+			succeeded: 0,
+			envelopesUpdated: 0,
+			recipientsUpdated: 0,
+			hasMore: false
+		});
+
+		// Cross-case Unicode search now works for backfilled envelopes and recipients.
+		const postBackfillTitle = await store.readDashboard(CALLER, query({ query: 'überprüfung' }));
+		expect(postBackfillTitle.items.map((item) => item.envelope.id)).toEqual([unicodeId1]);
+		const postBackfillRecipient = await store.readDashboard(CALLER, query({ query: 'élodie' }));
+		expect(postBackfillRecipient.items.map((item) => item.envelope.id)).toEqual([unicodeId1]);
+		const postBackfillTurkish = await store.readDashboard(
+			CALLER,
+			query({ query: 'i\u0307stanbul' })
+		);
+		expect(postBackfillTurkish.items.map((item) => item.envelope.id)).toEqual([unicodeId2]);
+	});
+
+	it('covers Greek, Cyrillic, NFD-stored rows matched by NFC queries, email search with Turkish I/İ/ı, and active-search query plans', async () => {
+		const greekId: string = uuid(970);
+		const cyrillicId: string = uuid(971);
+		const nfdStoredId: string = uuid(972);
+		const sqlite = createFixtureSqlite([
+			{
+				id: greekId,
+				status: 'draft',
+				title: 'ΣΥΜΒΑΣΗ Ελλάδα',
+				updatedAtOffsetSeconds: 10,
+				recipients: [
+					{
+						id: uuid(9701),
+						email: 'istanbul@example.com',
+						name: 'Ελένη',
+						role: 'signer',
+						routingOrder: 1,
+						status: 'pending'
+					}
+				]
+			},
+			{
+				id: cyrillicId,
+				status: 'draft',
+				title: 'ДОГОВОР Поставки',
+				updatedAtOffsetSeconds: 11,
+				recipients: [
+					{
+						id: uuid(9711),
+						email: 'isik@example.com',
+						name: 'Иван',
+						role: 'signer',
+						routingOrder: 1,
+						status: 'pending'
+					}
+				]
+			},
+			{
+				id: nfdStoredId,
+				status: 'draft',
+				// Stored in decomposed NFD form; normalizeSearchText canonicalizes to NFC.
+				title: 'E\u0301LODIE か\u3099んばる',
+				updatedAtOffsetSeconds: 12,
+				recipients: []
+			}
+		]);
+		const database = sqliteD1Database(sqlite);
+		const store = new D1DashboardStore(database);
+
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'ελλάδα' }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'ΕΛΈΝΗ' }))).items.map((i) => i.envelope.id)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'договор' }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([cyrillicId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'ИВАН' }))).items.map((i) => i.envelope.id)
+		).toEqual([cyrillicId]);
+		// NFC queries match NFD-stored text.
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'élodie がんばる' }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([nfdStoredId]);
+		// Email search with uppercase ASCII vs Turkish dotted/dotless I.
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'ISTANBUL@EXAMPLE.COM' }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'İstanbul@example.com' }))).items
+		).toHaveLength(0);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: 'ışık@example.com' }))).items
+		).toHaveLength(0);
+
+		// Active-search EXPLAIN QUERY PLAN: recipient EXISTS subquery still uses an envelope_id-leading index.
+		let rowsSql: string | null = null;
+		const originalPrepare = database.prepare.bind(database);
+		database.prepare = ((sql: string) => {
+			if (sql.includes('page_envelopes')) rowsSql = sql;
+			return originalPrepare(sql);
+		}) as typeof database.prepare;
+		await store.readDashboard(CALLER, query({ query: 'ελλάδα' }));
+		database.prepare = originalPrepare;
+
+		expect(rowsSql).not.toBeNull();
+		const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${rowsSql}`).all() as { detail: string }[];
+		const details: string[] = plan.map((row) => row.detail);
+		expect(details.some((detail) => /^SCAN recipient\b/.test(detail))).toBe(false);
+		expect(
+			details
+				.filter((detail) => detail.includes('SEARCH recipient'))
+				.every((detail) => /USING (COVERING )?INDEX .*\(envelope_id=\?\)/.test(detail))
+		).toBe(true);
+	});
+
+	it('enforces D1 backfill statement budget, validates batchSize, checks select failures, and skips concurrently mutated rows via CAS', async () => {
+		const sqlite = new DatabaseSync(':memory:');
+		applyD1Migrations(sqlite);
+		const at: string = isoAt(0);
+		sqlite
+			.prepare(
+				`INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+				 VALUES ('user-1', 'owner', 'active', ?, ?)`
+			)
+			.run(at, at);
+		for (let i: number = 0; i < 10; i += 1) {
+			sqlite
+				.prepare(
+					`INSERT INTO envelope (id, created_by_user_id, title, title_search, status,
+					 repository_generation, created_at, updated_at)
+					 VALUES (?, 'user-1', ?, NULL, 'draft', 0, ?, ?)`
+				)
+				.run(uuid(980 + i), `ÜBERPRÜFUNG ${i}`, at, at);
+		}
+		const targetRecipientId: string = uuid(9899);
+		sqlite
+			.prepare(
+				`INSERT INTO recipient (id, envelope_id, email, name, name_search, role, locale,
+				 routing_order, status, created_at, updated_at)
+				 VALUES (?, ?, 'old@example.com', 'ÉLODIE Old', NULL, 'signer', 'en', 1, 'pending', ?, ?)`
+			)
+			.run(targetRecipientId, uuid(980), at, at);
+
+		const database = sqliteD1Database(sqlite);
+
+		// Invalid batchSize values are rejected.
+		for (const bad of [0, -1, 1.5, Number.NaN]) {
+			await expect(backfillD1DashboardSearchKeys(database, { batchSize: bad })).rejects.toThrow(
+				RangeError
+			);
+		}
+
+		// Failed D1 SELECT throws instead of silently returning zero.
+		const failingDb = {
+			prepare: () => ({
+				bind: () => ({
+					all: async () => ({ success: false, results: [], meta: {} })
+				})
+			})
+		} as unknown as D1Database;
+		await expect(backfillD1DashboardSearchKeys(failingDb)).rejects.toThrow();
+
+		// Simulate a concurrent signer change between backfill SELECT and batch UPDATE:
+		// CAS must not overwrite the newer name_search with the stale pre-change value.
+		let statementsExecuted: number = 0;
+		const originalPrepare = database.prepare.bind(database);
+		const originalBatch = database.batch.bind(database);
+		database.prepare = ((sql: string) => {
+			statementsExecuted += 1;
+			return originalPrepare(sql);
+		}) as typeof database.prepare;
+		database.batch = (async (statements: D1PreparedStatement[]) => {
+			sqlite
+				.prepare(
+					`UPDATE recipient SET name = 'ÜBERPRÜFER New', name_search = 'überprüfer new' WHERE id = ?`
+				)
+				.run(targetRecipientId);
+			return await originalBatch(statements);
+		}) as typeof database.batch;
+
+		// batchSize > 100 clamps cleanly; set-based json_each uses at most 4 statements total.
+		const result = await backfillD1DashboardSearchKeys(database, { batchSize: 500 });
+		expect(result).toEqual({
+			scanned: 11,
+			succeeded: 10,
+			envelopesUpdated: 10,
+			recipientsUpdated: 0,
+			hasMore: false
+		});
+		expect(statementsExecuted).toBeLessThanOrEqual(4);
+		const row = sqlite
+			.prepare('SELECT name, name_search FROM recipient WHERE id = ?')
+			.get(targetRecipientId) as { name: string; name_search: string };
+		expect(row).toEqual({ name: 'ÜBERPRÜFER New', name_search: 'überprüfer new' });
+	});
+
+	it('keeps title_search and name_search synchronized through envelope creation, ready, and signer change', async () => {
+		const sqlite = new DatabaseSync(':memory:');
+		applyD1Migrations(sqlite);
+		const at: string = SENT_AT;
+		sqlite
+			.prepare(
+				`INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+				 VALUES ('user-1', 'owner', 'active', ?, ?)`
+			)
+			.run(at, at);
+		const database = sqliteD1Database(sqlite);
+		const envelopeStore = new D1EnvelopeApplicationStore(database);
+		const envelopeApp = new EnvelopeApplication(envelopeStore);
+		const readyApp = new EnvelopeReadyApplication(new D1EnvelopeReadyStore(database));
+		const dashboard = new D1DashboardStore(database);
+		const actor = { id: 'user-1', createdByUserId: 'user-1', actorType: 'user' as const };
+
+		// 1. Authoring creation populates title_search.
+		const created = await envelopeApp.create(actor, {
+			idempotencyKey: 'create-unicode-1',
+			title: 'ÜBERPRÜFUNG 契約書'
+		});
+		expect(created.outcome).toBe('created');
+		if (created.outcome !== 'created') throw new Error('Expected created envelope');
+		const createdId: string = created.envelope.id;
+
+		const byCreatedTitle = await dashboard.readDashboard(CALLER, query({ query: 'überprüfung' }));
+		expect(byCreatedTitle.items.map((item) => item.envelope.id)).toEqual([createdId]);
+
+		// Advance the draft pointer so the envelope can move to ready.
+		sqlite
+			.prepare(
+				`UPDATE envelope
+				 SET repository_generation = 1,
+				     repository_head = ?,
+				     repository_archive_key = 'archives/a.git.gz',
+				     repository_archive_sha256 = ?
+				 WHERE id = ?`
+			)
+			.run(COMMIT_SHA, 'a'.repeat(64), createdId);
+
+		// 2. Ready projection populates recipient.name_search.
+		const readyResult = await readyApp.ready(actor, createdId, {
+			idempotencyKey: 'ready-unicode-1',
+			expectedGeneration: 1,
+			recipients: [
+				{
+					email: 'elodie@example.com',
+					name: 'ÉLODIE Moreau',
+					role: 'signer',
+					locale: 'en',
+					routingOrder: 1
+				}
+			]
+		});
+		expect(readyResult.outcome).toBe('published');
+
+		const byReadyRecipient = await dashboard.readDashboard(CALLER, query({ query: 'élodie' }));
+		expect(byReadyRecipient.items.map((item) => item.envelope.id)).toEqual([createdId]);
+
+		// 3. Signer change atomically updates recipient.name_search through the D1 trigger.
+		const seeded = await seedValues();
+		sqlite.exec(`
+			INSERT INTO envelope (id, created_by_user_id, title, title_search, status, repository_generation,
+				repository_head, repository_archive_key, repository_archive_sha256, sent_commit_sha,
+				created_at, updated_at)
+			VALUES ('${SIGNER_CHANGE_ENVELOPE_ID}', 'user-1', 'Handover', 'handover', 'sent', 1,
+				'${COMMIT_SHA}', 'archive', '${'e'.repeat(64)}', '${COMMIT_SHA}', '${SENT_AT}', '${SENT_AT}');
+			INSERT INTO recipient (id, envelope_id, role, routing_order, name, name_search, email, locale,
+				status, capability_hash, capability_expires_at, created_at, updated_at,
+				signer_change_allowed)
+			VALUES ('${SIGNER_CHANGE_RECIPIENT_ID}', '${SIGNER_CHANGE_ENVELOPE_ID}', 'signer', 1,
+				'ÉLODIE Old', 'élodie old', 'elodie-old@example.test', 'ja', 'pending',
+				'${seeded.tokenHash}', '${seeded.options.expiresAt}', '${SENT_AT}', '${SENT_AT}', 1);
+			INSERT INTO delivery_outbox (id, envelope_id, recipient_id, kind, status, capability_hash,
+				reserved_capability_expires_at, sealed_capability, sealing_key_id, sealed_capability_sha256,
+				available_at, attempts, created_at, updated_at, retryable)
+			VALUES ('${OUTBOX_ID}', '${SIGNER_CHANGE_ENVELOPE_ID}', '${SIGNER_CHANGE_RECIPIENT_ID}',
+				'recipient_invitation', 'delivered', '${seeded.tokenHash}', '${seeded.options.expiresAt}',
+				NULL, 'key-1', '${'c'.repeat(64)}', '${SENT_AT}', 0, '${SENT_AT}', '${SENT_AT}', 0);
+			INSERT INTO audit_event (id, envelope_id, sequence, event_type, actor_type, actor_id,
+				payload_json, previous_hash, event_hash, occurred_at)
+			VALUES ('${AUDIT_ID}', '${SIGNER_CHANGE_ENVELOPE_ID}', 1, 'envelope.sent', 'user', 'user-1',
+				'{}', '${'0'.repeat(64)}', '${AUDIT_HASH}', '${SENT_AT}');
+		`);
+		const { application: signerChangeApp } = signerChangeApplication(
+			new D1RecipientSignerChangeStore(database)
+		);
+		const changed = await signerChangeApp.change(
+			changeInput(seeded.token, {
+				name: 'ÜBERPRÜFER Müller',
+				email: 'muller@example.test'
+			})
+		);
+		expect(changed).toEqual({
+			outcome: 'published',
+			result: {
+				envelopeId: SIGNER_CHANGE_ENVELOPE_ID,
+				recipientId: SIGNER_CHANGE_RECIPIENT_ID,
+				changedAt: SIGNER_CHANGE_NOW.toISOString()
+			}
+		});
+
+		const byNewSigner = await dashboard.readDashboard(
+			CALLER,
+			query({ query: 'überprüfer müller' })
+		);
+		expect(byNewSigner.items.map((item) => item.envelope.id)).toEqual([SIGNER_CHANGE_ENVELOPE_ID]);
+		const byOldSigner = await dashboard.readDashboard(CALLER, query({ query: 'élodie old' }));
+		expect(byOldSigner.items).toHaveLength(0);
 	});
 });

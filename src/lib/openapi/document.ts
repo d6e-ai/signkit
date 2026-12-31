@@ -1220,7 +1220,7 @@ const dashboardQueryParam = {
 	required: false,
 	schema: { type: 'string', maxLength: 200 },
 	description:
-		'Bounded literal search over the envelope title and recipient name/email. ASCII case folding and exact Unicode matches are supported; broader Unicode case folding parity is tracked in issue #236. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
+		'Bounded literal substring search over the envelope title and recipient name/email with `%`, `_`, and `\\` escaped. Matching uses portable, locale-neutral Unicode NFC normalization and default lowercasing across D1 and PostgreSQL; diacritics are preserved (not stripped), and locale-specific mappings (such as Turkish I/ı), NFKC width folding, and German ß/ss expansion are not applied. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
 };
 
 const dashboardCursorParam = {
@@ -3014,6 +3014,17 @@ export function openApiDocument(): Record<string, unknown> {
 					tags: ['System', 'Instance'],
 					security: [{ DeliveryWorkerSecret: [] }],
 					responses: jsonResponse('200', 'Maintenance batch result', { type: 'object' })
+				})
+			},
+			'/api/v1/system/dashboard-search/backfill': {
+				post: op({
+					summary: 'Backfill portable Unicode search keys for pre-migration rows',
+					description:
+						'Bounded, idempotent compare-and-set backfill that populates NULL envelope.title_search and recipient.name_search rows left by pre-migration non-ASCII records. Uses the same delivery-worker bearer authentication as other scheduled maintenance jobs.',
+					operationId: 'backfillDashboardSearchKeys',
+					tags: ['System', 'Dashboard'],
+					security: [{ DeliveryWorkerSecret: [] }],
+					responses: jsonResponse('200', 'Backfill batch result', { type: 'object' })
 				})
 			},
 			'/api/v1/api-keys': {
