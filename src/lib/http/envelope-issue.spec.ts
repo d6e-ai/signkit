@@ -1,0 +1,145 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+	EnvelopeIssueApplicationPort,
+	IssueEnvelopeResult
+} from '$lib/application/envelopes/issue';
+import { createEnvelopeIssueHandler } from './envelope-issue';
+
+const ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000001';
+const ISSUE_AUDIT_ID: string = '01960000-0000-7000-8000-000000000010';
+const COMPLETED_AUDIT_ID: string = '01960000-0000-7000-8000-000000000011';
+
+function apiKeyLocals(
+	scopes: readonly ('envelopes:read' | 'drafts:write' | 'envelopes:send')[]
+): App.Locals {
+	return {
+		principal: null,
+		instanceMembership: null,
+		bootstrapped: true,
+		identityState: 'anonymous',
+		accessTokenAuthentication: { state: 'absent' },
+		apiKeyAuthentication: {
+			state: 'authenticated',
+			principal: {
+				apiKeyId: '01920000-0000-7000-8000-000000000099',
+				ownerUserId: 'user-owner',
+				ownerRole: 'owner',
+				scopes: [...scopes]
+			}
+		}
+	} as unknown as App.Locals;
+}
+
+function makeEvent(
+	body: unknown,
+	options: {
+		locals?: App.Locals;
+		idempotencyKey?: string | null;
+		contentType?: string | null;
+	} = {}
+): Parameters<ReturnType<typeof createEnvelopeIssueHandler>>[0] {
+	const headers = new Headers();
+	if (options.contentType !== null) {
+		headers.set('content-type', options.contentType ?? 'application/json');
+	}
+	if (options.idempotencyKey !== null) {
+		headers.set('idempotency-key', options.idempotencyKey ?? 'issue-key-1');
+	}
+	return {
+		locals: options.locals ?? apiKeyLocals(['envelopes:send']),
+		params: { envelopeId: ENVELOPE_ID },
+		platform: undefined,
+		request: new Request(`https://signkit.example/api/v1/envelopes/${ENVELOPE_ID}/issue`, {
+			method: 'POST',
+			headers,
+			body: typeof body === 'string' ? body : JSON.stringify(body)
+		}),
+		url: new URL(`https://signkit.example/api/v1/envelopes/${ENVELOPE_ID}/issue`)
+	} as unknown as Parameters<ReturnType<typeof createEnvelopeIssueHandler>>[0];
+}
+
+describe('createEnvelopeIssueHandler', () => {
+	it('enforces envelopes:send scope for API keys', async () => {
+		const issue = vi.fn();
+		const handler = createEnvelopeIssueHandler(() => ({ issue }));
+		const response = await handler(
+			makeEvent(
+				{ expectedGeneration: 1 },
+				{ locals: apiKeyLocals(['envelopes:read', 'drafts:write']) }
+			)
+		);
+		expect(response.status).toBe(403);
+		expect(issue).not.toHaveBeenCalled();
+	});
+
+	it('returns 200 with { issued } and sets Idempotency-Replayed on replay', async () => {
+		const publishedResult: IssueEnvelopeResult = {
+			outcome: 'published',
+			result: {
+				envelopeId: ENVELOPE_ID,
+				status: 'completed',
+				generation: 1,
+				commitSha: 'a'.repeat(40),
+				documentSetHash: 'b'.repeat(64),
+				recipients: [],
+				completedAt: '2026-12-31T10:00:00.000Z',
+				issueAuditEventId: ISSUE_AUDIT_ID,
+				completedAuditEventId: COMPLETED_AUDIT_ID
+			}
+		};
+		const issue = vi
+			.fn<EnvelopeIssueApplicationPort['issue']>()
+			.mockResolvedValueOnce(publishedResult)
+			.mockResolvedValueOnce({ outcome: 'replayed', result: publishedResult.result });
+		const handler = createEnvelopeIssueHandler(() => ({ issue }));
+
+		const first = await handler(makeEvent({ expectedGeneration: 1 }));
+		expect(first.status).toBe(200);
+		expect(first.headers.get('cache-control')).toBe('no-store');
+		expect(first.headers.get('idempotency-replayed')).toBeNull();
+		expect(await first.json()).toEqual({ issued: publishedResult.result });
+
+		const second = await handler(makeEvent({ expectedGeneration: 1 }));
+		expect(second.status).toBe(200);
+		expect(second.headers.get('idempotency-replayed')).toBe('true');
+	});
+
+	it('rejects non-cc roles and missing Idempotency-Key', async () => {
+		const issue = vi.fn();
+		const handler = createEnvelopeIssueHandler(() => ({ issue }));
+
+		const missingKey = await handler(
+			makeEvent({ expectedGeneration: 1 }, { idempotencyKey: null })
+		);
+		expect(missingKey.status).toBe(400);
+
+		const badRole = await handler(
+			makeEvent({
+				expectedGeneration: 1,
+				recipients: [{ email: 's@example.com', name: 'S', role: 'signer', locale: 'en' }]
+			})
+		);
+		expect(badRole.status).toBe(400);
+		expect(issue).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['not_found', 404],
+		['immutable', 409],
+		['empty_draft', 409],
+		['generation_conflict', 409],
+		['fields_present', 409],
+		['idempotency_conflict', 409],
+		['audit_conflict', 409],
+		['send_budget_exceeded', 400],
+		['document_render_failed', 503],
+		['integrity_error', 503]
+	] as const)('maps %s to HTTP %d problem+json', async (outcome, expectedStatus) => {
+		const handler = createEnvelopeIssueHandler(() => ({
+			issue: async () => ({ outcome })
+		}));
+		const response = await handler(makeEvent({ expectedGeneration: 1 }));
+		expect(response.status).toBe(expectedStatus);
+		expect(response.headers.get('content-type')).toContain('application/problem+json');
+	});
+});

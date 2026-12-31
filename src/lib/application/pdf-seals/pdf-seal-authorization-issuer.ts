@@ -74,12 +74,25 @@ export async function issuePdfSealAuthorization(
 	try {
 		const manifest = await buildCompletionManifest(completion);
 		const instructions = manifest.signingInstructions;
-		if (
-			instructions === undefined ||
-			instructions.parties.length === 0 ||
-			manifest.documentSetHash === undefined
-		) {
-			return null;
+		let sentEventHash: string;
+		if (instructions !== undefined) {
+			if (instructions.parties.length === 0 || manifest.documentSetHash === undefined) {
+				return null;
+			}
+			sentEventHash = instructions.sentEventHash;
+		} else {
+			const issuedEvents = completion.auditEvents.filter(
+				(event) => event.eventType === 'envelope.issued'
+			);
+			if (
+				issuedEvents.length !== 1 ||
+				manifest.documentSetHash === undefined ||
+				manifest.fields.length !== 0 ||
+				manifest.recipients.some((recipient) => recipient.role !== 'cc')
+			) {
+				return null;
+			}
+			sentEventHash = issuedEvents[0].eventHash;
 		}
 		for (const field of completion.fields) {
 			if ((await sha256TextHex(field.valueJson)) !== field.valueSha256) return null;
@@ -90,7 +103,7 @@ export async function issuePdfSealAuthorization(
 		if (!(Date.parse(manifest.completedAt) <= now.getTime())) return null;
 		return await signPdfSealAuthorization(
 			request,
-			{ evidenceSha256, sentEventHash: instructions.sentEventHash },
+			{ evidenceSha256, sentEventHash },
 			options.identity,
 			options.sign,
 			now

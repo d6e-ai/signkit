@@ -101,7 +101,7 @@ export interface EnvelopeField extends DateFieldOptions {
 }
 
 const allowedTransitions: Readonly<Record<EnvelopeStatus, readonly EnvelopeStatus[]>> = {
-	draft: ['ready', 'voided'],
+	draft: ['ready', 'completed', 'voided'],
 	ready: ['draft', 'sent', 'voided'],
 	sent: ['in_progress', 'completed', 'declined', 'expired', 'voided'],
 	in_progress: ['completed', 'declined', 'expired', 'voided'],
