@@ -74,6 +74,18 @@ pub const EXAMPLE_SEND_JSON: &str = r#"{
   "expectedReadyAuditEventId": "0191eb70-6523-74b2-b7b5-2fa75bb6d003"
 }"#;
 
+pub const EXAMPLE_ISSUE_JSON: &str = r#"{
+  "expectedGeneration": 1,
+  "recipients": [
+    {
+      "email": "recipient@example.com",
+      "name": "Recipient Name",
+      "role": "cc",
+      "locale": "ja"
+    }
+  ]
+}"#;
+
 pub const EXAMPLE_VOID_JSON: &str = r#"{
   "expectedStatus": "sent",
   "expectedGeneration": 1
@@ -1364,6 +1376,342 @@ pub fn validate_send_payload(
         envelope_id: envelope_id.map(|s| s.to_string()),
         expected_generation: expected_gen_val,
         summary: Some("Validated send parameters.".to_string()),
+        extra: Default::default(),
+    })
+}
+
+/// Parses a single `--cc` flag specification into a recipient JSON object.
+///
+/// Accepts either a JSON object (`{"email":...,"name":...,"locale":...}`) or
+/// comma-separated `key=value` pairs (`email=...,name=...[,locale=en|ja]`).
+/// Defaults `role` to `"cc"` and `locale` to `"en"` when omitted.
+pub fn parse_cc_recipient_spec(spec: &str, index: usize) -> Result<serde_json::Value, CliError> {
+    let trimmed: &str = spec.trim();
+    if trimmed.is_empty() {
+        return Err(CliError::usage(format!(
+            "Invalid --cc[{index}] value: specification must not be empty. Use 'email=...,name=...[,locale=en|ja]' or a JSON object."
+        )));
+    }
+
+    if trimmed.starts_with('{') {
+        let parsed: serde_json::Value = serde_json::from_str::<serde_json::Value>(trimmed)
+            .map_err(|err: serde_json::Error| {
+                CliError::usage(format!("Invalid JSON in --cc[{index}]: {err}"))
+            })?;
+        let mut obj: serde_json::Map<String, serde_json::Value> = match parsed {
+            serde_json::Value::Object(map) => map,
+            _ => {
+                return Err(CliError::usage(format!(
+                    "Invalid --cc[{index}] value: JSON specification must be an object."
+                )));
+            }
+        };
+        if !obj.contains_key("role") {
+            obj.insert(
+                "role".to_string(),
+                serde_json::Value::String("cc".to_string()),
+            );
+        }
+        if !obj.contains_key("locale") {
+            obj.insert(
+                "locale".to_string(),
+                serde_json::Value::String("en".to_string()),
+            );
+        }
+        return Ok(serde_json::Value::Object(obj));
+    }
+
+    let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    for segment in trimmed.split(',') {
+        let Some((raw_key, raw_value)) = segment.split_once('=') else {
+            return Err(CliError::usage(format!(
+                "Invalid --cc[{index}] segment '{segment}'. Expected 'email=...,name=...[,locale=en|ja]'. For names containing commas, pass a JSON object such as '{{\"email\":\"...\",\"name\":\"Acme, Inc.\",\"locale\":\"en\"}}'."
+            )));
+        };
+        let key: &str = raw_key.trim();
+        let value: &str = raw_value.trim();
+        if key.is_empty() {
+            return Err(CliError::usage(format!(
+                "Invalid --cc[{index}] segment '{segment}': key must not be empty."
+            )));
+        }
+        if !seen_keys.insert(key.to_string()) {
+            return Err(CliError::usage(format!(
+                "Invalid --cc[{index}] value: duplicate key '{key}'."
+            )));
+        }
+        obj.insert(
+            key.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
+
+    if !obj.contains_key("role") {
+        obj.insert(
+            "role".to_string(),
+            serde_json::Value::String("cc".to_string()),
+        );
+    }
+    if !obj.contains_key("locale") {
+        obj.insert(
+            "locale".to_string(),
+            serde_json::Value::String("en".to_string()),
+        );
+    }
+
+    Ok(serde_json::Value::Object(obj))
+}
+
+pub fn validate_issue_payload(
+    object: &serde_json::Map<String, serde_json::Value>,
+    envelope_id: Option<&str>,
+) -> Result<ValidationReceipt, CliError> {
+    let mut errors: Vec<ProblemValidationError> = Vec::new();
+
+    if let Some(id) = envelope_id {
+        if !is_valid_uuid_v7(id) {
+            errors.push(ProblemValidationError {
+                path: "envelopeId".to_string(),
+                message: "The envelope ID must be a canonical lowercase RFC 9562 UUIDv7."
+                    .to_string(),
+                extra: Default::default(),
+            });
+        }
+    }
+
+    let allowed_keys: HashSet<&str> = ["expectedGeneration", "recipients"].into_iter().collect();
+    for key in object.keys() {
+        if !allowed_keys.contains(key.as_str()) {
+            errors.push(ProblemValidationError {
+                path: key.clone(),
+                message: format!(
+                    "Unrecognized property '{key}'. Extra properties are not permitted."
+                ),
+                extra: Default::default(),
+            });
+        }
+    }
+
+    let mut expected_gen_val: Option<u64> = None;
+    match object.get("expectedGeneration") {
+        Some(val) => match val.as_u64() {
+            Some(n) if (1..=MAX_GENERATION).contains(&n) => {
+                expected_gen_val = Some(n);
+            }
+            _ => {
+                errors.push(ProblemValidationError {
+                    path: "expectedGeneration".to_string(),
+                    message: format!(
+                        "expectedGeneration must be an integer between 1 and {MAX_GENERATION}."
+                    ),
+                    extra: Default::default(),
+                });
+            }
+        },
+        None => {
+            errors.push(ProblemValidationError {
+                path: "expectedGeneration".to_string(),
+                message: "expectedGeneration is required.".to_string(),
+                extra: Default::default(),
+            });
+        }
+    }
+
+    let mut recipient_count: usize = 0;
+    match object.get("recipients") {
+        None => {}
+        Some(serde_json::Value::Array(recipients)) => {
+            recipient_count = recipients.len();
+            if recipients.len() > MAX_RECIPIENTS_COUNT {
+                errors.push(ProblemValidationError {
+                    path: "recipients".to_string(),
+                    message: format!(
+                        "recipients must contain at most {MAX_RECIPIENTS_COUNT} items."
+                    ),
+                    extra: Default::default(),
+                });
+            }
+
+            let mut seen_emails: HashSet<String> = HashSet::new();
+            let rec_allowed_keys: HashSet<&str> =
+                ["email", "name", "role", "locale"].into_iter().collect();
+
+            for (i, item) in recipients.iter().enumerate() {
+                match item.as_object() {
+                    Some(rec_obj) => {
+                        for key in rec_obj.keys() {
+                            if !rec_allowed_keys.contains(key.as_str()) {
+                                errors.push(ProblemValidationError {
+                                    path: format!("recipients[{i}].{key}"),
+                                    message: format!("Unrecognized property '{key}' in recipient."),
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
+
+                        match rec_obj.get("email") {
+                            Some(val) => match val.as_str() {
+                                Some(email_str) => {
+                                    let trimmed: &str = email_str.trim();
+                                    if !is_valid_recipient_email(trimmed) {
+                                        errors.push(ProblemValidationError {
+                                            path: format!("recipients[{i}].email"),
+                                            message: "Invalid recipient email address.".to_string(),
+                                            extra: Default::default(),
+                                        });
+                                    } else {
+                                        let normalized: String = trimmed.to_lowercase();
+                                        if !seen_emails.insert(normalized) {
+                                            errors.push(ProblemValidationError {
+                                                path: format!("recipients[{i}].email"),
+                                                message: "Recipient email addresses must be unique within an envelope.".to_string(),
+                                                extra: Default::default(),
+                                            });
+                                        }
+                                    }
+                                }
+                                None => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].email"),
+                                        message: "email must be a string.".to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                            },
+                            None => {
+                                errors.push(ProblemValidationError {
+                                    path: format!("recipients[{i}].email"),
+                                    message: "email is required.".to_string(),
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
+
+                        match rec_obj.get("name") {
+                            Some(val) => match val.as_str() {
+                                Some(name_str) => {
+                                    let trimmed: &str = name_str.trim();
+                                    if trimmed.is_empty() || javascript_string_length(trimmed) > 200
+                                    {
+                                        errors.push(ProblemValidationError {
+                                            path: format!("recipients[{i}].name"),
+                                            message:
+                                                "Recipient name must contain 1-200 characters."
+                                                    .to_string(),
+                                            extra: Default::default(),
+                                        });
+                                    }
+                                }
+                                None => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].name"),
+                                        message: "name must be a string.".to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                            },
+                            None => {
+                                errors.push(ProblemValidationError {
+                                    path: format!("recipients[{i}].name"),
+                                    message: "name is required.".to_string(),
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
+
+                        match rec_obj.get("role") {
+                            Some(val) => match val.as_str() {
+                                Some("cc") => {}
+                                Some(_) => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].role"),
+                                        message: "One-way issued envelopes only accept role 'cc'."
+                                            .to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                                None => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].role"),
+                                        message: "role must be a string.".to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                            },
+                            None => {
+                                errors.push(ProblemValidationError {
+                                    path: format!("recipients[{i}].role"),
+                                    message: "role is required.".to_string(),
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
+
+                        match rec_obj.get("locale") {
+                            Some(val) => match val.as_str() {
+                                Some("en" | "ja") => {}
+                                Some(_) => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].locale"),
+                                        message: "locale must be 'en' or 'ja'.".to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                                None => {
+                                    errors.push(ProblemValidationError {
+                                        path: format!("recipients[{i}].locale"),
+                                        message: "locale must be a string.".to_string(),
+                                        extra: Default::default(),
+                                    });
+                                }
+                            },
+                            None => {
+                                errors.push(ProblemValidationError {
+                                    path: format!("recipients[{i}].locale"),
+                                    message: "locale is required.".to_string(),
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
+                    }
+                    None => {
+                        errors.push(ProblemValidationError {
+                            path: format!("recipients[{i}]"),
+                            message: "Recipient item must be a JSON object.".to_string(),
+                            extra: Default::default(),
+                        });
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            errors.push(ProblemValidationError {
+                path: "recipients".to_string(),
+                message: "recipients must be an array.".to_string(),
+                extra: Default::default(),
+            });
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(CliError::usage_with_errors(
+            "Issue JSON did not match the required schema.",
+            errors,
+        ));
+    }
+
+    Ok(ValidationReceipt {
+        valid: true,
+        command: "issue".to_string(),
+        envelope_id: envelope_id.map(|s: &str| s.to_string()),
+        expected_generation: expected_gen_val,
+        summary: Some(format!(
+            "Validated one-way issue parameters ({} CC recipient{}).",
+            recipient_count,
+            if recipient_count == 1 { "" } else { "s" }
+        )),
         extra: Default::default(),
     })
 }

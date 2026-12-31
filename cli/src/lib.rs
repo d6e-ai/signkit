@@ -8,7 +8,7 @@ pub mod output;
 pub mod types;
 pub mod validation;
 
-use args::{Cli, Command, RecipientSubcommand};
+use args::{Cli, Command, EnvelopesSubcommand, RecipientSubcommand};
 use client::SignKitClient;
 use config::resolve_config;
 use error::{CliError, ExitCode};
@@ -65,6 +65,15 @@ pub async fn run_cli(cli: Cli) -> ExitCode {
                 } =>
         {
             Some("Use --file PATH for the action JSON when --recipient-capability-stdin consumes standard input.")
+        }
+        Command::Envelopes(args)
+            if cli.api_key_stdin
+                && match &args.subcommand {
+                    EnvelopesSubcommand::Issue(issue) => issue.reads_stdin(),
+                    _ => false,
+                } =>
+        {
+            Some("Use --file PATH or --expected-generation when --api-key-stdin consumes standard input.")
         }
         Command::Recipient(_) => None,
         _ if cli.recipient_capability_stdin => Some(
