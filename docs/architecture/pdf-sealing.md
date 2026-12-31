@@ -25,7 +25,9 @@ to “certification signature” in API names, storage names, audit events, logs
 
 Sealing adds cryptographic evidence; it does not decide legal effect. Product copy must not describe
 B-B, B-T, or their certificate as an advanced or qualified signature without a separate, explicit
-qualification result from an appropriate trust and identity design.
+qualification result from an appropriate trust and identity design. For the Japanese Electronic
+Signatures Act Article 2(1) and Article 3 mapping, configuration claims, and open legal questions,
+see [Japan e-signature assessment](japan-esignature-legal-assessment.md).
 
 ## Profiles
 

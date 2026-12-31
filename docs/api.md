@@ -121,7 +121,7 @@ Decision requests require an `Idempotency-Key` and the expected envelope/recipie
 
 ## Completion artifacts
 
-After every actionable recipient completes, background reconciliation builds immutable JSON, Markdown, and PDF artifacts from the pinned document revision and SQL evidence. `GET /api/v1/completion-artifacts` and `/c/{token}` serve recipient completion grants. Completion PDFs are visual evidence, not PAdES-certified signatures.
+After every actionable recipient completes, background reconciliation builds immutable JSON, Markdown, and PDF artifacts from the pinned document revision and SQL evidence. `GET /api/v1/completion-artifacts` and `/c/{token}` serve recipient completion grants. Completion PDFs are visual evidence, not PAdES-signed PDFs. See [Japan e-signature assessment](architecture/japan-esignature-legal-assessment.md) for the Article 2 and Article 3 boundaries of each signing configuration.
 
 An enabled instance may explicitly request a PAdES B-B or B-T instance seal for the exact published
 completion PDF. `POST /api/v1/envelopes/{envelopeId}/pdf-seal` requires `Idempotency-Key` and a
