@@ -4,6 +4,7 @@ import { commitDraftSchema } from '$lib/http/drafts';
 import { readySchema } from '$lib/http/envelope-ready';
 import { reopenSchema } from '$lib/http/envelope-reopen';
 import { fieldsSchema } from '$lib/http/envelope-fields';
+import { issueSchema } from '$lib/http/envelope-issue';
 import { sendSchema } from '$lib/http/envelope-send';
 import { voidSchema } from '$lib/http/envelope-void';
 import { isValidRecipientEmail } from '$lib/domain/recipient-identity';
@@ -45,6 +46,8 @@ describe('OpenAPI mutation schema drift and validity', () => {
 			'PlaceFieldsReceipt',
 			'SendEnvelopeRequest',
 			'SendEnvelopeReceipt',
+			'IssueEnvelopeRequest',
+			'IssueEnvelopeReceipt',
 			'VoidEnvelopeRequest',
 			'VoidEnvelopeReceipt'
 		];
@@ -191,6 +194,26 @@ describe('OpenAPI mutation schema drift and validity', () => {
 				content: {
 					'application/json': {
 						schema: { $ref: '#/components/schemas/SendEnvelopeReceipt' }
+					}
+				}
+			})
+		);
+
+		const issuePost = document.paths['/api/v1/envelopes/{envelopeId}/issue'].post;
+		expect(issuePost.requestBody).toEqual(
+			expect.objectContaining({
+				content: {
+					'application/json': {
+						schema: { $ref: '#/components/schemas/IssueEnvelopeRequest' }
+					}
+				}
+			})
+		);
+		expect(issuePost.responses?.['200']).toEqual(
+			expect.objectContaining({
+				content: {
+					'application/json': {
+						schema: { $ref: '#/components/schemas/IssueEnvelopeReceipt' }
 					}
 				}
 			})
@@ -396,6 +419,33 @@ describe('OpenAPI mutation schema drift and validity', () => {
 			expectedReadyAuditEventId: 'not-a-uuid'
 		};
 		expect(sendSchema.safeParse(invalidUuid).success).toBe(false);
+	});
+
+	it('validates canonical issue examples against server issueSchema', () => {
+		expect(issueSchema.safeParse({ expectedGeneration: 1 }).success).toBe(true);
+		expect(issueSchema.safeParse({ expectedGeneration: 1, recipients: [] }).success).toBe(true);
+		expect(
+			issueSchema.safeParse({
+				expectedGeneration: 1,
+				recipients: [{ email: 'notify@example.com', name: 'Notify', role: 'cc', locale: 'ja' }]
+			}).success
+		).toBe(true);
+		expect(issueSchema.safeParse({ expectedGeneration: 1, unexpected: true }).success).toBe(false);
+		expect(
+			issueSchema.safeParse({
+				expectedGeneration: 1,
+				recipients: [{ email: 'signer@example.com', name: 'Signer', role: 'signer', locale: 'en' }]
+			}).success
+		).toBe(false);
+		expect(
+			issueSchema.safeParse({
+				expectedGeneration: 1,
+				recipients: [
+					{ email: 'dup@example.com', name: 'One', role: 'cc', locale: 'en' },
+					{ email: 'DUP@example.com', name: 'Two', role: 'cc', locale: 'ja' }
+				]
+			}).success
+		).toBe(false);
 	});
 
 	it('validates canonical void example against server voidSchema', () => {

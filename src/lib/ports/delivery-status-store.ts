@@ -8,6 +8,7 @@ export interface StoredDeliveryStatus {
 	recipientRole: RecipientRole;
 	routingOrder: number;
 	status: DeliveryStatus;
+	retryable: boolean;
 	attempts: number;
 	availableAt: string | null;
 	deliveredAt: string | null;

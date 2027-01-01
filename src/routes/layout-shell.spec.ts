@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { createRawSnippet } from 'svelte';
+import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
+import RootLayout from './+layout.svelte';
 
 describe('recipient layout shell', () => {
 	const source: string = readFileSync('src/routes/+layout.svelte', 'utf8');
@@ -31,5 +34,25 @@ describe('recipient layout shell', () => {
 
 	it('has exactly one main landmark', () => {
 		expect(source.match(/<main\b/g)).toHaveLength(1);
+	});
+
+	it('renders an OEM logo in SSR without inline onerror attributes under script-src self', () => {
+		const { body } = render(RootLayout, {
+			props: {
+				data: {
+					branding: {
+						name: 'パートナー電子契約',
+						logoUrl: '/branding/logo?v=0123456789abcdef'
+					}
+				},
+				params: {},
+				children: createRawSnippet(() => ({
+					render: () => '<div>workspace</div>'
+				}))
+			}
+		});
+		expect(body).toContain('/branding/logo?v=0123456789abcdef');
+		expect(body).toContain('パートナー電子契約');
+		expect(body).not.toMatch(/\bon(?:error|load)=/i);
 	});
 });

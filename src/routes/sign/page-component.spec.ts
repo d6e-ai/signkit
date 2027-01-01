@@ -74,7 +74,8 @@ function activeData(
 		documents: sentDocuments,
 		source: 'document-set',
 		fields: overrides.fields ?? [],
-		fieldGeneration: 1
+		fieldGeneration: 1,
+		branding: null
 	} as PageData;
 }
 
@@ -94,6 +95,18 @@ describe('recipient signing page', () => {
 		expect(body).not.toContain('Markdown');
 		expect(body).not.toContain('External images are omitted');
 		expect(body).not.toContain('Exact Markdown source');
+	});
+
+	it('renders the OEM brand name in the page title when provided', () => {
+		const { head } = render(SignPage, {
+			props: {
+				data: {
+					...activeData(),
+					branding: { name: 'パートナー電子契約', logoUrl: 'https://auth.example.com/logo.png' }
+				}
+			}
+		});
+		expect(head).toContain('パートナー電子契約');
 	});
 
 	it('uses the shared container rather than an arbitrary max width', () => {
@@ -420,7 +433,22 @@ describe('recipient signing page', () => {
 			expect(messages.signature_dialog_close).toBeTruthy();
 			expect(messages.signature_canvas_tab_type).toBeTruthy();
 			expect(messages.signature_canvas_tab_draw).toBeTruthy();
+			expect(messages.signature_canvas_tab_stamp).toBeTruthy();
 			expect(messages.signature_canvas_drawn).toBeTruthy();
+			expect(messages.signature_trigger_stamp).toBeTruthy();
+			expect(messages.signature_stamp_mode_generate).toBeTruthy();
+			expect(messages.signature_stamp_mode_upload).toBeTruthy();
+			expect(messages.signature_stamp_text_label).toBeTruthy();
+			expect(messages.signature_stamp_upload_label).toBeTruthy();
+			expect(messages.signature_stamp_remove_white_bg).toBeTruthy();
+			expect(messages.signature_stamp_upload_failed).toBeTruthy();
+		}
+		expect(en.signature_canvas_tab_stamp).toBe('Stamp');
+		expect(ja.signature_canvas_tab_stamp).toBe('印鑑');
+		for (const [key, value] of Object.entries(ja)) {
+			if (key.startsWith('signature_stamp_') || key === 'signature_dialog_description') {
+				expect(value).not.toMatch(/[（）]/);
+			}
 		}
 		expect(en.signature_dialog_close).toBe('Close');
 		expect(ja.signature_dialog_close).toBe('閉じる');

@@ -20,6 +20,10 @@ import {
 	type CompletionAuditChainVerification
 } from './audit-event-integrity';
 import {
+	verifyOneWayIssuedAuditHistory,
+	type OneWayIssuedRecipientDeclaration
+} from './one-way-issue-evidence';
+import {
 	verifySigningInstructionEvidence,
 	type CompletionSigningInstructionEvidence
 } from './signing-instruction-evidence';
@@ -49,6 +53,7 @@ const PUBLISHED_EVENT_TYPE: string = 'envelope.completion_artifact_published';
 const READY_EVENT_TYPE: string = 'envelope.ready';
 const REOPENED_EVENT_TYPE: string = 'envelope.reopened';
 const SENT_EVENT_TYPE: string = 'envelope.sent';
+const ISSUED_EVENT_TYPE: string = 'envelope.issued';
 const SIGNED_EVENT_TYPE: string = 'recipient.signed';
 const PLACED_EVENT_TYPE: string = 'envelope.fields_placed';
 const APPROVED_EVENT_TYPE: string = 'recipient.approved';
@@ -149,11 +154,6 @@ export async function buildCompletionManifest(
 			`Completion evidence exceeds the ${MAX_MANIFEST_DOCUMENT_COUNT}-document bound`
 		);
 	}
-	if (input.recipients.length === 0) {
-		throw new CompletionArtifactIntegrityError(
-			'Completion evidence has an invalid recipient count'
-		);
-	}
 	if (input.recipients.length > MAX_MANIFEST_RECIPIENT_COUNT) {
 		throw new CompletionArtifactBoundExceededError(
 			`Completion evidence exceeds the ${MAX_MANIFEST_RECIPIENT_COUNT}-recipient bound`
@@ -170,10 +170,47 @@ export async function buildCompletionManifest(
 		{ envelopeId: input.envelopeId },
 		MAX_AUDIT_VERIFY_EVENTS
 	);
-	verifyFieldsMatchSignedAuditTrail(input.auditEvents, payloadsByEventId, input.fields);
-	verifyAutomaticSigningDates(input.auditEvents, payloadsByEventId, input.fields);
-	verifyRecipientRosterMatchesReadyEvent(input.auditEvents, payloadsByEventId, input.recipients);
-	verifyRecipientDecisionsMatchAuditTrail(input.auditEvents, input.recipients);
+	const issuedEvents: readonly CompletionEvidenceAuditEvent[] = input.auditEvents.filter(
+		(event: CompletionEvidenceAuditEvent): boolean => event.eventType === ISSUED_EVENT_TYPE
+	);
+	if (issuedEvents.length > 1) {
+		throw new CompletionArtifactIntegrityError(
+			'Completion evidence has more than one envelope.issued event'
+		);
+	}
+	const issuedEvent: CompletionEvidenceAuditEvent | undefined = issuedEvents[0];
+	const anchor: CompletionEvidenceAuditEvent = input.auditEvents[input.auditEvents.length - 1];
+
+	if (issuedEvent !== undefined) {
+		verifyIssuedCompletionEvidence({
+			issuedEvent,
+			anchor,
+			auditEvents: input.auditEvents,
+			payloadsByEventId,
+			sentCommitSha: input.sentCommitSha,
+			fieldGeneration: input.fieldGeneration,
+			documentSetHash: input.documentSetHash,
+			documents: input.documents,
+			recipients: input.recipients,
+			fields: input.fields
+		});
+	} else {
+		if (input.recipients.length === 0) {
+			throw new CompletionArtifactIntegrityError(
+				'Completion evidence has an invalid recipient count'
+			);
+		}
+		if (anchor.actorType !== 'recipient') {
+			throw new CompletionArtifactIntegrityError(
+				'Completion anchor actor must be recipient on signing flows'
+			);
+		}
+		verifyFieldsMatchSignedAuditTrail(input.auditEvents, payloadsByEventId, input.fields);
+		verifyAutomaticSigningDates(input.auditEvents, payloadsByEventId, input.fields);
+		verifyRecipientRosterMatchesReadyEvent(input.auditEvents, payloadsByEventId, input.recipients);
+		verifyRecipientDecisionsMatchAuditTrail(input.auditEvents, input.recipients);
+	}
+
 	const signingInstructions: CompletionSigningInstructionEvidence | null =
 		await verifySigningInstructionEvidence({
 			auditEvents: input.auditEvents,
@@ -184,19 +221,23 @@ export async function buildCompletionManifest(
 			recipients: input.recipients
 		});
 
-	const attestedDocumentSetHash: string | null = attestedSentDocumentSetHash(
-		input.auditEvents,
-		payloadsByEventId
-	);
+	const attestedDocumentSetHash: string | null =
+		issuedEvent !== undefined
+			? attestedIssuedDocumentSetHash(issuedEvent, payloadsByEventId)
+			: attestedSentDocumentSetHash(input.auditEvents, payloadsByEventId);
 	if (input.documentSetHash !== undefined) {
 		if (attestedDocumentSetHash !== input.documentSetHash) {
 			throw new CompletionArtifactIntegrityError(
-				'Completion document set hash does not match the verified envelope.sent payload'
+				issuedEvent !== undefined
+					? 'Completion document set hash does not match the verified envelope.issued payload'
+					: 'Completion document set hash does not match the verified envelope.sent payload'
 			);
 		}
 	} else if (attestedDocumentSetHash !== null) {
 		throw new CompletionArtifactIntegrityError(
-			'Verified envelope.sent payload attests a document set hash the pinned revision does not bind'
+			issuedEvent !== undefined
+				? 'Verified envelope.issued payload attests a document set hash the pinned revision does not bind'
+				: 'Verified envelope.sent payload attests a document set hash the pinned revision does not bind'
 		);
 	}
 
@@ -231,7 +272,6 @@ export async function buildCompletionManifest(
 		}))
 		.sort((left, right): number => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 
-	const anchor: CompletionEvidenceAuditEvent = input.auditEvents[input.auditEvents.length - 1];
 	return {
 		schema: COMPLETION_MANIFEST_SCHEMA,
 		envelopeId: input.envelopeId,
@@ -275,6 +315,151 @@ function compareCompletionDocuments(
 	const leftPath: string = left.path ?? '';
 	const rightPath: string = right.path ?? '';
 	return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
+}
+
+function attestedIssuedDocumentSetHash(
+	issuedEvent: CompletionEvidenceAuditEvent,
+	payloadsByEventId: ReadonlyMap<string, unknown>
+): string {
+	const payload: unknown = payloadsByEventId.get(issuedEvent.id);
+	if (typeof payload !== 'object' || payload === null) {
+		throw new CompletionArtifactIntegrityError('Verified envelope.issued payload is missing');
+	}
+	const hash: unknown = (payload as Record<string, unknown>).documentSetHash;
+	if (typeof hash !== 'string' || !SHA256_PATTERN.test(hash)) {
+		throw new CompletionArtifactIntegrityError(
+			'Verified envelope.issued documentSetHash is invalid'
+		);
+	}
+	return hash;
+}
+
+function verifyIssuedCompletionEvidence(input: {
+	issuedEvent: CompletionEvidenceAuditEvent;
+	anchor: CompletionEvidenceAuditEvent;
+	auditEvents: readonly CompletionEvidenceAuditEvent[];
+	payloadsByEventId: ReadonlyMap<string, unknown>;
+	sentCommitSha: string;
+	fieldGeneration: number;
+	documentSetHash: string | undefined;
+	documents: readonly CompletionManifestDocument[];
+	recipients: readonly CompletionEvidenceRecipient[];
+	fields: readonly CompletionEvidenceField[];
+}): void {
+	if (input.fields.length !== 0) {
+		throw new CompletionArtifactIntegrityError(
+			'One-way issued envelope must not carry signed field values'
+		);
+	}
+	if (input.documentSetHash === undefined) {
+		throw new CompletionArtifactIntegrityError(
+			'One-way issued envelope requires a pinned document set hash'
+		);
+	}
+
+	const verified = verifyOneWayIssuedAuditHistory({
+		auditEvents: input.auditEvents,
+		payloadsByEventId: input.payloadsByEventId,
+		sentCommitSha: input.sentCommitSha,
+		fieldGeneration: input.fieldGeneration
+	});
+	if (
+		verified.issuedEvent.id !== input.issuedEvent.id ||
+		verified.completedEvent.id !== input.anchor.id
+	) {
+		throw new CompletionArtifactIntegrityError(
+			'One-way completion anchor does not match its verified envelope.issued event'
+		);
+	}
+
+	const issuedRecord: Record<string, unknown> = verified.issuedPayload;
+	if (
+		!Array.isArray(issuedRecord.documents) ||
+		issuedRecord.documentCount !== input.documents.length ||
+		issuedRecord.documents.length !== input.documents.length
+	) {
+		throw new CompletionArtifactIntegrityError(
+			'Verified envelope.issued documents do not match completion documents'
+		);
+	}
+	const docsById = new Map<string, CompletionManifestDocument>();
+	for (const doc of input.documents) {
+		if (doc.id !== undefined) docsById.set(doc.id, doc);
+	}
+	const seenDocIds: Set<string> = new Set();
+	for (const candidate of issuedRecord.documents as unknown[]) {
+		if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+			throw new CompletionArtifactIntegrityError(
+				'Verified envelope.issued document entry is invalid'
+			);
+		}
+		const entry = candidate as Record<string, unknown>;
+		if (
+			typeof entry.id !== 'string' ||
+			seenDocIds.has(entry.id) ||
+			typeof entry.sha256 !== 'string' ||
+			!SHA256_PATTERN.test(entry.sha256) ||
+			typeof entry.byteSize !== 'number' ||
+			!Number.isSafeInteger(entry.byteSize) ||
+			entry.byteSize < 1 ||
+			typeof entry.pageCount !== 'number' ||
+			!Number.isSafeInteger(entry.pageCount) ||
+			entry.pageCount < 1
+		) {
+			throw new CompletionArtifactIntegrityError(
+				'Verified envelope.issued document entry is invalid'
+			);
+		}
+		const matched = docsById.get(entry.id);
+		if (matched === undefined) {
+			throw new CompletionArtifactIntegrityError(
+				'Verified envelope.issued document id is missing from completion documents'
+			);
+		}
+		if (
+			matched.kind === 'pdf' &&
+			(matched.sha256 !== entry.sha256 ||
+				matched.byteSize !== entry.byteSize ||
+				matched.pageCount !== entry.pageCount)
+		) {
+			throw new CompletionArtifactIntegrityError(
+				'Verified envelope.issued PDF document metadata does not match completion evidence'
+			);
+		}
+		seenDocIds.add(entry.id);
+	}
+
+	const declaredById = new Map<string, OneWayIssuedRecipientDeclaration>(
+		verified.declaredRecipients.map(
+			(entry: OneWayIssuedRecipientDeclaration): [string, OneWayIssuedRecipientDeclaration] => [
+				entry.id,
+				entry
+			]
+		)
+	);
+	if (declaredById.size !== input.recipients.length) {
+		throw new CompletionArtifactIntegrityError(
+			'Recipient evidence does not match the envelope.issued audit trail'
+		);
+	}
+	const seenRecipientIds: Set<string> = new Set();
+	for (const recipient of input.recipients) {
+		const entry: OneWayIssuedRecipientDeclaration | undefined = declaredById.get(recipient.id);
+		if (
+			seenRecipientIds.has(recipient.id) ||
+			entry === undefined ||
+			recipient.role !== 'cc' ||
+			recipient.routingOrder !== 1 ||
+			recipient.status !== 'pending' ||
+			recipient.decisionEventId !== null ||
+			recipient.decisionOccurredAt !== null
+		) {
+			throw new CompletionArtifactIntegrityError(
+				'Recipient evidence does not match the envelope.issued audit trail'
+			);
+		}
+		seenRecipientIds.add(recipient.id);
+	}
 }
 
 function attestedSentDocumentSetHash(

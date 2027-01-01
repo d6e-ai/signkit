@@ -5,6 +5,7 @@ export type AuditHashVersion = 3;
 export type AuditActorType = 'user' | 'agent' | 'system' | 'recipient';
 
 export const DRAFT_REVISION_EVENT_TYPE: string = 'draft.revision_created';
+export const ENVELOPE_ISSUED_EVENT_TYPE: string = 'envelope.issued';
 export const COMPLETION_AUDIT_ANCHOR_EVENT_TYPE: string = 'envelope.completed';
 export const COMPLETION_ARTIFACT_PUBLISHED_EVENT_TYPE: string =
 	'envelope.completion_artifact_published';
@@ -25,12 +26,17 @@ export const AUDIT_EVENT_CATALOG: Readonly<
 	'envelope.reopened': { actorTypes: ['user', 'agent'] },
 	'envelope.fields_placed': { actorTypes: ['user', 'agent'] },
 	'envelope.sent': { actorTypes: ['user', 'agent'] },
+	// D1 0065 / Postgres 0061. One-way issuance without counterparty signers or
+	// approvers; immediately followed by an operator-anchored envelope.completed.
+	'envelope.issued': { actorTypes: ['user', 'agent'] },
 	'envelope.voided': { actorTypes: ['user', 'agent'] },
 	'recipient.viewed': { actorTypes: ['recipient'] },
 	'recipient.signed': { actorTypes: ['recipient'] },
 	'recipient.approved': { actorTypes: ['recipient'] },
 	'recipient.declined': { actorTypes: ['recipient'] },
-	'envelope.completed': { actorTypes: ['recipient'] },
+	// Recipient actor on standard signing/approval flows; user/agent only when
+	// immediately anchored to `envelope.issued` (enforced during completion verification).
+	'envelope.completed': { actorTypes: ['recipient', 'user', 'agent'] },
 	'envelope.completion_artifact_published': { actorTypes: ['system'] },
 	// D1 0051 / Postgres 0047. Atomic PDF seal publication; system actor only.
 	'envelope.pdf_seal_published': { actorTypes: ['system'] },

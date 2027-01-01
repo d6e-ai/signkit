@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import { dateFieldOptionsFromColumns, type DateFieldOptions } from '$lib/domain/signing-date';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	CreateEnvelopeCommand,
 	CreateEnvelopeStoreResult,
@@ -143,6 +144,7 @@ export class PostgresEnvelopeApplicationStore
 					id,
 					created_by_user_id,
 					title,
+					title_search,
 					status,
 					repository_generation,
 					created_at,
@@ -152,6 +154,7 @@ export class PostgresEnvelopeApplicationStore
 					${command.envelopeId},
 					${command.createdByUserId},
 					${command.title},
+					${normalizeSearchText(command.title)},
 					'draft',
 					0,
 					${command.createdAt},
@@ -312,6 +315,13 @@ export class PostgresEnvelopeApplicationStore
 				FROM audit_event
 				WHERE envelope_id = ${envelopeId}
 					AND event_type = 'envelope.ready'
+					AND NOT EXISTS (
+						SELECT 1
+						FROM audit_event later
+						WHERE later.envelope_id = audit_event.envelope_id
+							AND later.sequence > audit_event.sequence
+							AND later.event_type IN ('envelope.reopened', 'envelope.issued')
+					)
 				ORDER BY sequence DESC
 				LIMIT 1
 			`;

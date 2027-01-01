@@ -214,7 +214,7 @@ export class PostgresEnvelopeExpiryStore implements EnvelopeExpiryStore {
 			SELECT (
 				EXISTS (
 					SELECT 1 FROM recipient
-					WHERE recipient.recipient.envelope_id = ${envelopeId}
+					WHERE recipient.envelope_id = ${envelopeId}
 						AND recipient.role IN ('signer', 'approver')
 						AND recipient.status IN ('pending', 'viewed')
 						AND recipient.capability_expires_at IS NOT NULL
@@ -222,7 +222,7 @@ export class PostgresEnvelopeExpiryStore implements EnvelopeExpiryStore {
 				)
 				AND NOT EXISTS (
 					SELECT 1 FROM recipient
-					WHERE recipient.recipient.envelope_id = ${envelopeId}
+					WHERE recipient.envelope_id = ${envelopeId}
 						AND recipient.role IN ('signer', 'approver')
 						AND recipient.status IN ('pending', 'viewed')
 						AND recipient.capability_expires_at IS NOT NULL

@@ -219,6 +219,7 @@ describe('D1EnvelopeApplicationStore', () => {
 			command.envelopeId,
 			command.createdByUserId,
 			command.title,
+			command.title.normalize('NFC').toLowerCase().normalize('NFC'),
 			command.createdAt,
 			command.createdAt
 		]);

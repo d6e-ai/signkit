@@ -10,6 +10,7 @@ import type {
 	PublicSignerChange
 } from '$lib/application/envelopes/model';
 import { dateFieldOptionsFromColumns, type DateFieldOptions } from '$lib/domain/signing-date';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import {
 	fieldTypes,
 	recipientRoles,
@@ -62,6 +63,12 @@ export const D1_ENVELOPE_DETAIL_RECIPIENT_SQL: string = `SELECT id, email, name,
 export const D1_ENVELOPE_DETAIL_READY_SQL: string = `SELECT id
 				 FROM audit_event
 				 WHERE envelope_id = ? AND event_type = 'envelope.ready'
+					AND NOT EXISTS (
+						SELECT 1 FROM audit_event later
+						WHERE later.envelope_id = audit_event.envelope_id
+							AND later.sequence > audit_event.sequence
+							AND later.event_type IN ('envelope.reopened', 'envelope.issued')
+					)
 				 ORDER BY sequence DESC
 				 LIMIT 1`;
 
@@ -134,15 +141,16 @@ export class D1EnvelopeApplicationStore implements EnvelopeApplicationStore, Dra
 		const envelope: D1PreparedStatement = this.#database
 			.prepare(
 				`INSERT INTO envelope (
-					id, created_by_user_id, title, status, repository_generation,
+					id, created_by_user_id, title, title_search, status, repository_generation,
 					repository_head, repository_archive_key, repository_archive_sha256,
 					sent_commit_sha, created_at, updated_at
-				) VALUES (?, ?, ?, 'draft', 0, NULL, NULL, NULL, NULL, ?, ?)`
+				) VALUES (?, ?, ?, ?, 'draft', 0, NULL, NULL, NULL, NULL, ?, ?)`
 			)
 			.bind(
 				command.envelopeId,
 				command.createdByUserId,
 				command.title,
+				normalizeSearchText(command.title),
 				command.createdAt,
 				command.createdAt
 			);

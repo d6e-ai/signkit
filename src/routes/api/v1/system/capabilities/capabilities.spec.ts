@@ -76,6 +76,12 @@ interface CapabilitiesResponse {
 		delivery: string;
 		idempotency: string;
 	};
+	issuing: {
+		endpoint: string;
+		recipients: string;
+		concurrency: string;
+		idempotency: string;
+	};
 	voiding: {
 		endpoint: string;
 		authentication: string;
@@ -221,6 +227,12 @@ describe('GET /api/v1/system/capabilities', () => {
 		// Optional signer-only typed-signature display name on ready recipients
 		expect(data.readiness.signatureDisplayName).toBe(true);
 		expect(data.readiness.signerChange).toBe(true);
+		expect(data.issuing).toEqual({
+			endpoint: '/api/v1/envelopes/{envelopeId}/issue',
+			recipients: 'optional-cc-only',
+			concurrency: 'expected-generation',
+			idempotency: 'required'
+		});
 
 		// Completion delivery capabilities
 		expect(data.completionDelivery).toEqual({
@@ -317,6 +329,7 @@ describe('GET /api/v1/system/capabilities', () => {
 				],
 				'envelopes:send': [
 					'/api/v1/envelopes/{envelopeId}/send',
+					'/api/v1/envelopes/{envelopeId}/issue',
 					'/api/v1/envelopes/{envelopeId}/void',
 					'/api/v1/envelopes/{envelopeId}/pdf-seal',
 					'/api/v1/envelopes/{envelopeId}/completion-artifact/retry',

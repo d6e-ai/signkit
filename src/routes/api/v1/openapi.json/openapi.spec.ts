@@ -37,6 +37,7 @@ describe('GET /api/v1/openapi.json', () => {
 			'/api/v1/envelopes/{envelopeId}/reopen',
 			'/api/v1/envelopes/{envelopeId}/fields',
 			'/api/v1/envelopes/{envelopeId}/send',
+			'/api/v1/envelopes/{envelopeId}/issue',
 			'/api/v1/envelopes/{envelopeId}/void',
 			'/api/v1/envelopes/{envelopeId}/completion-artifact',
 			'/api/v1/envelopes/{envelopeId}/completion-artifact/retry',
@@ -53,6 +54,7 @@ describe('GET /api/v1/openapi.json', () => {
 			'/api/v1/system/webhooks/drain',
 			'/api/v1/system/objects/orphan-sweep',
 			'/api/v1/system/instance-display/maintain',
+			'/api/v1/system/dashboard-search/backfill',
 			'/api/v1/instance/invitations/{invitationId}/accept',
 			'/api/v1/envelopes/{envelopeId}/revisions',
 			'/api/v1/envelopes/{envelopeId}/revisions/diff',
@@ -105,6 +107,10 @@ describe('GET /api/v1/openapi.json', () => {
 		});
 		const send = paths['/api/v1/envelopes/{envelopeId}/send'] as { post: { description: string } };
 		expect(send.post.description).toContain('urn:signkit:problem:send-completion-budget-exceeded');
+		const issue = paths['/api/v1/envelopes/{envelopeId}/issue'] as {
+			post: { description: string; responses: Record<string, unknown> };
+		};
+		expect(issue.post.responses['400']).toBeDefined();
 
 		const serialized = JSON.stringify(document);
 		expect(serialized).not.toContain('repositoryArchiveKey');
@@ -136,5 +142,56 @@ describe('GET /api/v1/openapi.json', () => {
 		).schemas.Envelope;
 		expect(envelopeSchema.additionalProperties).toBe(false);
 		expect(envelopeSchema.properties).not.toHaveProperty('repositoryArchiveKey');
+
+		const deliveryItemSchema = (
+			document.components as {
+				schemas: {
+					EnvelopeDeliveryItem: {
+						required: string[];
+						additionalProperties: boolean;
+						properties: Record<string, unknown>;
+					};
+					EnvelopeDeliveriesResponse: { additionalProperties: boolean };
+				};
+			}
+		).schemas.EnvelopeDeliveryItem;
+		expect(deliveryItemSchema.additionalProperties).toBe(false);
+		expect(deliveryItemSchema.required).toEqual(
+			expect.arrayContaining([
+				'recipientId',
+				'recipientRole',
+				'routingOrder',
+				'status',
+				'retryable',
+				'attempts',
+				'availableAt',
+				'deliveredAt',
+				'updatedAt',
+				'errorCode'
+			])
+		);
+		const errorCodeDescription: string = (
+			deliveryItemSchema.properties.errorCode as { description: string }
+		).description;
+		for (const code of [
+			'e_quota_exceeded',
+			'mail_rate_limited',
+			'delivery_attempts_exhausted',
+			'recipient_rejected',
+			'envelope_terminal',
+			'capability_superseded',
+			'delivery_not_eligible'
+		]) {
+			expect(errorCodeDescription).toContain(code);
+		}
+		expect(deliveryItemSchema.properties).not.toHaveProperty('lastError');
+		expect(deliveryItemSchema.properties).not.toHaveProperty('deliveryId');
+		expect(
+			(
+				document.components as {
+					schemas: { EnvelopeDeliveriesResponse: { additionalProperties: boolean } };
+				}
+			).schemas.EnvelopeDeliveriesResponse.additionalProperties
+		).toBe(false);
 	});
 });

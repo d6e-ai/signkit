@@ -40,5 +40,19 @@ export default defineConfig(
 			// external URLs. SvelteKit's compile-time resolve() cannot type either case.
 			'svelte/no-navigation-without-resolve': 'off'
 		}
+	},
+	{
+		// Code that runs on Cloudflare Workers.
+		files: ['src/**', 'cloudflare-worker.mjs', 'tools/pdf-seal-authority/{cloudflare,gateway}/**'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				{
+					selector: "Property[key.name='redirect'] Literal[value='error']",
+					message:
+						"Cloudflare Workers rejects redirect: 'error' before sending the request. Use 'manual' and handle a 3xx response as a failure."
+				}
+			]
+		}
 	}
 );

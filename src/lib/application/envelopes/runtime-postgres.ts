@@ -5,6 +5,7 @@ import { PostgresEnvelopeApplicationStore } from '$lib/adapters/db/postgres-enve
 import { PostgresEnvelopeFieldStore } from '$lib/adapters/db/postgres-envelope-field-store';
 import { PostgresEnvelopeReadyStore } from '$lib/adapters/db/postgres-envelope-ready-store';
 import { PostgresEnvelopeReopenStore } from '$lib/adapters/db/postgres-envelope-reopen-store';
+import { PostgresEnvelopeIssueStore } from '$lib/adapters/db/postgres-envelope-issue-store';
 import { PostgresEnvelopeSendStore } from '$lib/adapters/db/postgres-envelope-send-store';
 import { PostgresEnvelopeVoidStore } from '$lib/adapters/db/postgres-envelope-void-store';
 import { PostgresEnvelopeSentPdfStore } from '$lib/adapters/db/postgres-envelope-sent-pdf-store';
@@ -71,6 +72,7 @@ import {
 } from './fields';
 import { EnvelopeReadyApplication, type EnvelopeReadyApplicationPort } from './ready';
 import { EnvelopeReopenApplication, type EnvelopeReopenApplicationPort } from './reopen';
+import { EnvelopeIssueApplication, type EnvelopeIssueApplicationPort } from './issue';
 import { EnvelopeSendApplication, type EnvelopeSendApplicationPort } from './send';
 import { EnvelopeVoidApplication, type EnvelopeVoidApplicationPort } from './void';
 import { EnvelopeApplication } from './service';
@@ -148,6 +150,17 @@ export function resolvePostgresEnvelopeSendApplication(
 	return new EnvelopeSendApplication(
 		new PostgresEnvelopeSendStore(resources.sql),
 		sealer,
+		documentPdf(new PostgresCompletionPdfEvidenceStore(resources.sql))
+	);
+}
+
+export function resolvePostgresEnvelopeIssueApplication(
+	databaseUrl: string,
+	documentPdf: (fieldPlacements: CompletionPdfEvidenceStore) => SentDocumentPdfPort
+): EnvelopeIssueApplicationPort {
+	const resources: PostgresRuntimeResources = resolvePostgresResources(databaseUrl);
+	return new EnvelopeIssueApplication(
+		new PostgresEnvelopeIssueStore(resources.sql),
 		documentPdf(new PostgresCompletionPdfEvidenceStore(resources.sql))
 	);
 }

@@ -1,12 +1,21 @@
 import { SIGNATURE_ASSET_REF_PREFIX } from '$lib/application/documents/signature-asset';
+import type { StampSubMode } from './signature-stamp';
 
-export type SignatureMode = 'type' | 'draw';
+export type SignatureMode = 'type' | 'draw' | 'stamp';
 
 export interface SignatureDraft {
 	mode: SignatureMode;
 	typedValue: string;
 	assetRef: string;
 }
+
+/**
+ * How a committed signature image was made. The asset reference alone cannot
+ * tell a stamp from a drawing, and the field remounts when the signer visits
+ * another document, so the page keeps this next to the field's value.
+ */
+export type SignatureImageOrigin =
+	{ kind: 'draw' } | { kind: 'stamp'; subMode: StampSubMode; text: string };
 
 const SIGNATURE_ASSET_REF_PATTERN: RegExp = new RegExp(
 	`^${SIGNATURE_ASSET_REF_PREFIX}[a-f0-9]{64}$`

@@ -25,6 +25,7 @@ export {
 
 /** Sum of every `payloadJson` byte length in a chain; bounds work before any hashing happens. */
 export const MAX_AUDIT_CHAIN_PAYLOAD_BYTES: number = 4 * 1024 * 1024;
+const ISSUED_EVENT_TYPE: string = 'envelope.issued';
 
 export type CompletionAuditChainContext = AuditEventHashContext;
 
@@ -161,6 +162,16 @@ export async function verifyCompletionAuditChain(
 		}
 
 		const payload: unknown = await verifyAuditEventRecord(event, context);
+		if (event.eventType === COMPLETION_AUDIT_ANCHOR_EVENT_TYPE && index !== events.length - 1) {
+			throw new CompletionArtifactIntegrityError(
+				'Completion audit chain has a non-terminal envelope.completed event'
+			);
+		}
+		if (event.eventType === ISSUED_EVENT_TYPE && index !== events.length - 2) {
+			throw new CompletionArtifactIntegrityError(
+				'Completion audit chain has an envelope.issued event outside the terminal completion pair'
+			);
+		}
 		payloadsByEventId.set(event.id, payload);
 	}
 
@@ -168,6 +179,25 @@ export async function verifyCompletionAuditChain(
 	if (head.eventType !== COMPLETION_AUDIT_ANCHOR_EVENT_TYPE) {
 		throw new CompletionArtifactIntegrityError(
 			'Completion audit chain does not end at envelope.completed'
+		);
+	}
+	const preceding: CompletionEvidenceAuditEvent | undefined = events[events.length - 2];
+	if (head.actorType !== 'recipient') {
+		if (
+			preceding === undefined ||
+			preceding.eventType !== ISSUED_EVENT_TYPE ||
+			preceding.actorType !== head.actorType ||
+			preceding.actorId !== head.actorId ||
+			preceding.occurredAt !== head.occurredAt ||
+			head.previousHash !== preceding.eventHash
+		) {
+			throw new CompletionArtifactIntegrityError(
+				'Operator-anchored envelope.completed must immediately follow a matching envelope.issued event'
+			);
+		}
+	} else if (preceding?.eventType === ISSUED_EVENT_TYPE) {
+		throw new CompletionArtifactIntegrityError(
+			'envelope.issued cannot be anchored by a recipient envelope.completed event'
 		);
 	}
 

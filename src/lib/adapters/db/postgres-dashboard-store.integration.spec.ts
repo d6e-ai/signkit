@@ -3,9 +3,29 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newUuidV7 } from '$lib/ids/uuid-v7';
 import { normalizeRecipientEmail } from '$lib/domain/recipient-identity';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import { decodeDashboardCursor } from '$lib/application/dashboard/cursor';
+import { EnvelopeApplication } from '$lib/application/envelopes/service';
+import { EnvelopeReadyApplication } from '$lib/application/envelopes/ready';
 import type { DashboardActor, DashboardStoreQuery } from '$lib/ports/dashboard-store';
+import { backfillPostgresDashboardSearchKeys } from './postgres-dashboard-search-backfill';
 import { PostgresDashboardStore } from './postgres-dashboard-store';
+import { PostgresEnvelopeApplicationStore } from './postgres-envelope-application-store';
+import { PostgresEnvelopeReadyStore } from './postgres-envelope-ready-store';
+import { PostgresRecipientSignerChangeStore } from './postgres-recipient-signer-change-store';
+import {
+	AUDIT_HASH,
+	AUDIT_ID,
+	changeInput,
+	COMMIT_SHA,
+	ENVELOPE_ID as SIGNER_CHANGE_ENVELOPE_ID,
+	NOW as SIGNER_CHANGE_NOW,
+	OUTBOX_ID,
+	RECIPIENT_ID as SIGNER_CHANGE_RECIPIENT_ID,
+	SENT_AT,
+	seedValues,
+	signerChangeApplication
+} from './recipient-signer-change-test-support';
 
 const databaseUrl: string | undefined = process.env.POSTGRES_TEST_URL?.trim() || undefined;
 const liveDescribe = databaseUrl === undefined ? describe.skip : describe;
@@ -57,9 +77,9 @@ liveDescribe('PostgresDashboardStore integration', () => {
 	async function insertEnvelope(title: string, status: string, updatedAt: string): Promise<string> {
 		if (sql === null) throw new Error('PostgreSQL unavailable');
 		const envelopeId: string = newUuidV7();
-		await sql`INSERT INTO envelope (id, created_by_user_id, title, status, repository_generation,
+		await sql`INSERT INTO envelope (id, created_by_user_id, title, title_search, status, repository_generation,
 			repository_head, sent_commit_sha, created_at, updated_at)
-			VALUES (${envelopeId}, ${ownerId}, ${title}, ${status}, 1, 'commit-1', NULL,
+			VALUES (${envelopeId}, ${ownerId}, ${title}, ${normalizeSearchText(title)}, ${status}, 1, 'commit-1', NULL,
 				${updatedAt}::text::timestamptz, ${updatedAt}::text::timestamptz)`;
 		return envelopeId;
 	}
@@ -74,8 +94,8 @@ liveDescribe('PostgresDashboardStore integration', () => {
 		updatedAt: string
 	): Promise<void> {
 		if (sql === null) throw new Error('PostgreSQL unavailable');
-		await sql`INSERT INTO recipient (id, envelope_id, email, name, role, locale, routing_order, status, created_at, updated_at)
-			VALUES (${newUuidV7()}, ${envelopeId}, ${email}, ${name}, ${role}, 'en', ${routingOrder}, ${status},
+		await sql`INSERT INTO recipient (id, envelope_id, email, name, name_search, role, locale, routing_order, status, created_at, updated_at)
+			VALUES (${newUuidV7()}, ${envelopeId}, ${email}, ${name}, ${normalizeSearchText(name)}, ${role}, 'en', ${routingOrder}, ${status},
 				${updatedAt}::timestamptz, ${updatedAt}::timestamptz)`;
 	}
 
@@ -456,5 +476,465 @@ liveDescribe('PostgresDashboardStore integration', () => {
 		expect(planText).toMatch(
 			/Index(?: Only)? Scan using (recipient_envelope_route|recipient_envelope_role_status) on recipient/
 		);
+	});
+
+	it('matches exact and cross-case accented Latin, NFD/NFC equivalents, Japanese, mixed scripts, Turkish I/İ/ı, and escaped metacharacters', async () => {
+		const tag: string = newUuidV7().slice(0, 8);
+		const accentedId: string = await insertEnvelope(`ÜBERPRÜFUNG-${tag}`, 'draft', AT);
+		await insertRecipient(
+			accentedId,
+			`elodie-${tag}@example.com`,
+			`ÉLODIE-${tag}`,
+			'signer',
+			1,
+			'pending',
+			AT
+		);
+		const japaneseMixedId: string = await insertEnvelope(
+			`2026年度 NDA (Überprüfung) — 契約書 パートナー-${tag}`,
+			'draft',
+			AT
+		);
+		await insertRecipient(
+			japaneseMixedId,
+			`sato-${tag}@example.com`,
+			`佐藤 がんばる-${tag}`,
+			'signer',
+			1,
+			'pending',
+			AT
+		);
+		const turkishDottedId: string = await insertEnvelope(`İstanbul-${tag}`, 'draft', AT);
+		const turkishAsciiId: string = await insertEnvelope(`Istanbul-${tag} Işık-${tag}`, 'draft', AT);
+		const turkishDotlessId: string = await insertEnvelope(`ışık-${tag}`, 'draft', AT);
+		const metacharId: string = await insertEnvelope(`50%_ÜBERPRÜFUNG\\契約書-${tag}`, 'draft', AT);
+		await insertEnvelope(`xx50xxüberprüfungxx契約書-${tag}`, 'draft', AT);
+
+		const store = new PostgresDashboardStore(sql as ReturnType<typeof postgres>);
+
+		for (const text of [
+			`Überprüfung-${tag}`,
+			`überprüfung-${tag}`,
+			`ÜBERPRÜFUNG-${tag}`,
+			`U\u0308berpru\u0308fung-${tag}`
+		]) {
+			const page = await store.readDashboard(CALLER, query({ query: text }));
+			expect(page.items.map((item) => item.envelope.id)).toEqual([accentedId]);
+		}
+		for (const text of [`Élodie-${tag}`, `élodie-${tag}`, `ÉLODIE-${tag}`, `e\u0301lodie-${tag}`]) {
+			const page = await store.readDashboard(CALLER, query({ query: text }));
+			expect(page.items.map((item) => item.envelope.id)).toEqual([accentedId]);
+		}
+		const stripped = await store.readDashboard(CALLER, query({ query: `uberprufung-${tag}` }));
+		expect(stripped.items).toHaveLength(0);
+
+		const byKanaNfd = await store.readDashboard(
+			CALLER,
+			query({ query: `ハ\u309Aートナー-${tag}` })
+		);
+		expect(byKanaNfd.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+		const byRecipientNfd = await store.readDashboard(
+			CALLER,
+			query({ query: `か\u3099んばる-${tag}` })
+		);
+		expect(byRecipientNfd.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+		const byMixed = await store.readDashboard(
+			CALLER,
+			query({ query: `2026年度 nda (überprüfung) — 契約書 パートナー-${tag}` })
+		);
+		expect(byMixed.items.map((item) => item.envelope.id)).toEqual([japaneseMixedId]);
+
+		const byTurkishDotted = await store.readDashboard(CALLER, query({ query: `İstanbul-${tag}` }));
+		expect(byTurkishDotted.items.map((item) => item.envelope.id)).toEqual([turkishDottedId]);
+		const byTurkishDottedDecomposed = await store.readDashboard(
+			CALLER,
+			query({ query: `i\u0307stanbul-${tag}` })
+		);
+		expect(byTurkishDottedDecomposed.items.map((item) => item.envelope.id)).toEqual([
+			turkishDottedId
+		]);
+		const byAsciiIstanbul = await store.readDashboard(CALLER, query({ query: `istanbul-${tag}` }));
+		expect(byAsciiIstanbul.items.map((item) => item.envelope.id)).toEqual([turkishAsciiId]);
+		const byAsciiIsik = await store.readDashboard(CALLER, query({ query: `IŞıK-${tag}` }));
+		expect(byAsciiIsik.items.map((item) => item.envelope.id)).toEqual([turkishAsciiId]);
+		const byDotlessIsik = await store.readDashboard(CALLER, query({ query: `ışık-${tag}` }));
+		expect(byDotlessIsik.items.map((item) => item.envelope.id)).toEqual([turkishDotlessId]);
+		const byAllCapsIsik = await store.readDashboard(CALLER, query({ query: `IŞIK-${tag}` }));
+		expect(byAllCapsIsik.items).toHaveLength(0);
+
+		const byMeta = await store.readDashboard(
+			CALLER,
+			query({ query: `50%_überprüfung\\契約書-${tag}` })
+		);
+		expect(byMeta.items.map((item) => item.envelope.id)).toEqual([metacharId]);
+	});
+
+	it('backfills NULL search keys safely and idempotently while preserving pre-backfill exact fallback', async () => {
+		if (sql === null) throw new Error('PostgreSQL unavailable');
+		const tag: string = newUuidV7().slice(0, 8);
+		const envelopeId: string = newUuidV7();
+		await sql`INSERT INTO envelope (id, created_by_user_id, title, title_search, status, repository_generation,
+			repository_head, sent_commit_sha, created_at, updated_at)
+			VALUES (${envelopeId}, ${ownerId}, ${`ÜBERPRÜFUNG-BF-${tag}`}, NULL, 'draft', 1, 'commit-1', NULL,
+				${AT}::timestamptz, ${AT}::timestamptz)`;
+		await sql`INSERT INTO recipient (id, envelope_id, email, name, name_search, role, locale, routing_order, status, created_at, updated_at)
+			VALUES (${newUuidV7()}, ${envelopeId}, ${`bf-${tag}@example.com`}, ${`ÉLODIE-BF-${tag}`}, NULL, 'signer', 'en', 1, 'pending',
+				${AT}::timestamptz, ${AT}::timestamptz)`;
+
+		const store = new PostgresDashboardStore(sql);
+		const preBackfill = await store.readDashboard(
+			CALLER,
+			query({ query: `ÜBERPRÜFUNG-BF-${tag}` })
+		);
+		expect(preBackfill.items.map((item) => item.envelope.id)).toEqual([envelopeId]);
+
+		let totalEnvelopes: number = 0;
+		let totalRecipients: number = 0;
+		for (let round: number = 0; round < 10; round += 1) {
+			const batch = await backfillPostgresDashboardSearchKeys(sql, { batchSize: 10 });
+			totalEnvelopes += batch.envelopesUpdated;
+			totalRecipients += batch.recipientsUpdated;
+			if (!batch.hasMore) break;
+		}
+		expect(totalEnvelopes).toBeGreaterThanOrEqual(1);
+		expect(totalRecipients).toBeGreaterThanOrEqual(1);
+
+		const rerun = await backfillPostgresDashboardSearchKeys(sql, { batchSize: 10 });
+		expect(rerun).toEqual({
+			scanned: 0,
+			succeeded: 0,
+			envelopesUpdated: 0,
+			recipientsUpdated: 0,
+			hasMore: false
+		});
+
+		const postTitle = await store.readDashboard(CALLER, query({ query: `überprüfung-bf-${tag}` }));
+		expect(postTitle.items.map((item) => item.envelope.id)).toEqual([envelopeId]);
+		const postRecipient = await store.readDashboard(CALLER, query({ query: `élodie-bf-${tag}` }));
+		expect(postRecipient.items.map((item) => item.envelope.id)).toEqual([envelopeId]);
+
+		for (const bad of [0, -1, 1.5, Number.NaN]) {
+			await expect(backfillPostgresDashboardSearchKeys(sql, { batchSize: bad })).rejects.toThrow(
+				RangeError
+			);
+		}
+	});
+
+	it('covers Greek, Cyrillic, NFD-stored rows matched by NFC queries, email search with Turkish I/İ/ı, and active-search query plans', async () => {
+		if (sql === null) throw new Error('PostgreSQL unavailable');
+		const tag: string = newUuidV7().slice(0, 8);
+		const greekId: string = await insertEnvelope(`ΣΥΜΒΑΣΗ Ελλάδα-${tag}`, 'draft', AT);
+		await insertRecipient(
+			greekId,
+			`istanbul-${tag}@example.com`,
+			`Ελένη-${tag}`,
+			'signer',
+			1,
+			'pending',
+			AT
+		);
+		const cyrillicId: string = await insertEnvelope(`ДОГОВОР Поставки-${tag}`, 'draft', AT);
+		await insertRecipient(
+			cyrillicId,
+			`isik-${tag}@example.com`,
+			`Иван-${tag}`,
+			'signer',
+			1,
+			'pending',
+			AT
+		);
+		const nfdStoredId: string = await insertEnvelope(
+			`E\u0301LODIE か\u3099んばる-${tag}`,
+			'draft',
+			AT
+		);
+
+		const store = new PostgresDashboardStore(sql);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `ελλάδα-${tag}` }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `ΕΛΈΝΗ-${tag}` }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `договор поставки-${tag}` }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([cyrillicId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `ИВАН-${tag}` }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([cyrillicId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `élodie がんばる-${tag}` }))).items.map(
+				(i) => i.envelope.id
+			)
+		).toEqual([nfdStoredId]);
+		expect(
+			(
+				await store.readDashboard(CALLER, query({ query: `ISTANBUL-${tag}@EXAMPLE.COM` }))
+			).items.map((i) => i.envelope.id)
+		).toEqual([greekId]);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `İstanbul-${tag}@example.com` }))).items
+		).toHaveLength(0);
+		expect(
+			(await store.readDashboard(CALLER, query({ query: `ışık-${tag}@example.com` }))).items
+		).toHaveLength(0);
+
+		// Active-search EXPLAIN check: recipient lookup remains indexed by envelope_id.
+		await sql.unsafe('ANALYZE recipient');
+		await sql.unsafe('ANALYZE envelope');
+		const captured: { statement: string; parameters: postgres.ParameterOrJSON<never>[] }[] = [];
+		const debugSql = postgres(databaseUrl as string, {
+			max: 1,
+			onnotice: (): void => undefined,
+			debug: (_connection: number, statement: string, parameters: unknown[]): void => {
+				if (statement.includes('WITH page_envelopes')) {
+					captured.push({ statement, parameters: parameters as postgres.ParameterOrJSON<never>[] });
+				}
+			}
+		});
+		try {
+			await debugSql.unsafe(`SET search_path TO "${schema}"`);
+			await new PostgresDashboardStore(debugSql).readDashboard(
+				CALLER,
+				query({ query: `ελλάδα-${tag}` })
+			);
+		} finally {
+			await debugSql.end({ timeout: 5 });
+		}
+		expect(captured).toHaveLength(1);
+		const planRows = await sql.unsafe(`EXPLAIN ${captured[0].statement}`, captured[0].parameters);
+		const planText: string = (planRows as unknown as Record<string, string>[])
+			.map((row) => Object.values(row)[0])
+			.join('\n');
+		// Summary LATERAL lookups remain indexed per page envelope even while search is active.
+		expect(planText).toMatch(/Index Scan using envelope_updated_id on envelope/);
+		expect(planText).toMatch(
+			/Index(?: Only)? Scan using (recipient_envelope_route|recipient_envelope_role_status) on recipient/
+		);
+	});
+
+	it('reports hasMore true when an unbackfilled row is locked by a concurrent transaction, then completes once unlocked', async () => {
+		if (sql === null || secondConnection === null) throw new Error('PostgreSQL unavailable');
+		const tag: string = newUuidV7().slice(0, 8);
+		const lockedId: string = newUuidV7();
+		await sql`INSERT INTO envelope (id, created_by_user_id, title, title_search, status,
+			repository_generation, repository_head, sent_commit_sha, created_at, updated_at)
+			VALUES (${lockedId}, ${ownerId}, ${`ÜBERPRÜFUNG-LOCK-${tag}`}, NULL, 'draft', 1,
+				'commit-1', NULL, ${AT}::timestamptz, ${AT}::timestamptz)`;
+
+		let releaseLock: () => void = (): void => undefined;
+		let lockAcquired: () => void = (): void => undefined;
+		const lockReady = new Promise<void>((resolve) => {
+			lockAcquired = resolve;
+		});
+		const holderDone = secondConnection.begin(async (tx) => {
+			await tx`SELECT id FROM envelope WHERE id = ${lockedId} FOR UPDATE`;
+			lockAcquired();
+			await new Promise<void>((resolve) => {
+				releaseLock = resolve;
+			});
+		});
+
+		await lockReady;
+		try {
+			const whileLocked = await backfillPostgresDashboardSearchKeys(sql, { batchSize: 10 });
+			expect(whileLocked.envelopesUpdated).toBe(0);
+			expect(whileLocked.hasMore).toBe(true);
+		} finally {
+			releaseLock();
+			await holderDone;
+		}
+
+		const afterUnlock = await backfillPostgresDashboardSearchKeys(sql, { batchSize: 10 });
+		expect(afterUnlock.envelopesUpdated).toBe(1);
+		expect(afterUnlock.hasMore).toBe(false);
+	});
+
+	it('applies 0061 migration over pre-existing ASCII, non-ASCII, and control-character rows and invalidates stale name_search on rolling-deploy updates', async () => {
+		const upgradeSchema: string = `signkit_upgrade_${newUuidV7().replaceAll('-', '')}`;
+		const upgradeSql = postgres(databaseUrl as string, { max: 1, onnotice: (): void => undefined });
+		try {
+			await upgradeSql.unsafe(`CREATE SCHEMA "${upgradeSchema}"`);
+			await upgradeSql.unsafe(`SET search_path TO "${upgradeSchema}"`);
+			const files: string[] = readdirSync('migrations/postgres')
+				.filter((name: string): boolean => /^\d{4}_.+\.sql$/.test(name))
+				.sort();
+			for (const file of files) {
+				if (file === '0061_dashboard_search_keys.sql') break;
+				await upgradeSql.unsafe(readFileSync(`migrations/postgres/${file}`, 'utf8'));
+			}
+			const memberId: string = `upgrade-owner-${newUuidV7()}`;
+			await upgradeSql`INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+				VALUES (${memberId}, 'owner', 'active', ${AT}::timestamptz, ${AT}::timestamptz)`;
+
+			const asciiId: string = newUuidV7();
+			const unicodeId: string = newUuidV7();
+			const controlId: string = newUuidV7();
+			for (const entry of [
+				{ id: asciiId, title: 'ASCII Title 123' },
+				{ id: unicodeId, title: 'ÜBERPRÜFUNG 契約書' },
+				{ id: controlId, title: 'Tabbed\tTitle' }
+			]) {
+				await upgradeSql`INSERT INTO envelope (id, created_by_user_id, title, status,
+					repository_generation, created_at, updated_at)
+					VALUES (${entry.id}, ${memberId}, ${entry.title}, 'draft', 0, ${AT}::timestamptz, ${AT}::timestamptz)`;
+			}
+			const recipientId: string = newUuidV7();
+			await upgradeSql`INSERT INTO recipient (id, envelope_id, email, name, role, locale,
+				routing_order, status, created_at, updated_at)
+				VALUES (${recipientId}, ${asciiId}, 'alice@example.com', 'Alice ASCII', 'signer', 'en',
+					1, 'pending', ${AT}::timestamptz, ${AT}::timestamptz)`;
+
+			await upgradeSql.unsafe(
+				readFileSync('migrations/postgres/0061_dashboard_search_keys.sql', 'utf8')
+			);
+
+			const migratedEnvelopes = await upgradeSql<
+				{ id: string; titleSearch: string | null }[]
+			>`SELECT id, title_search AS "titleSearch" FROM envelope WHERE id IN (${asciiId}, ${unicodeId}, ${controlId})`;
+			const byId = new Map(migratedEnvelopes.map((row) => [row.id, row.titleSearch]));
+			expect(byId.get(asciiId)).toBe('ascii title 123');
+			expect(byId.get(unicodeId)).toBeNull();
+			expect(byId.get(controlId)).toBeNull();
+
+			// Rolling-deploy trigger: an older worker updating recipient.name without touching
+			// name_search clears name_search to NULL rather than leaving a stale key behind.
+			await upgradeSql`UPDATE recipient SET name = 'ÉLODIE Replacement' WHERE id = ${recipientId}`;
+			const [updatedRecipient] = await upgradeSql<
+				{ name: string; nameSearch: string | null }[]
+			>`SELECT name, name_search AS "nameSearch" FROM recipient WHERE id = ${recipientId}`;
+			expect(updatedRecipient).toEqual({ name: 'ÉLODIE Replacement', nameSearch: null });
+
+			const backfilled = await backfillPostgresDashboardSearchKeys(upgradeSql, { batchSize: 10 });
+			expect(backfilled).toEqual({
+				scanned: 3,
+				succeeded: 3,
+				envelopesUpdated: 2,
+				recipientsUpdated: 1,
+				hasMore: false
+			});
+		} finally {
+			try {
+				await upgradeSql.unsafe('SET search_path TO public');
+				await upgradeSql.unsafe(`DROP SCHEMA IF EXISTS "${upgradeSchema}" CASCADE`);
+			} finally {
+				await upgradeSql.end({ timeout: 5 });
+			}
+		}
+	});
+
+	it('keeps title_search and name_search synchronized through envelope creation, ready, and signer change', async () => {
+		if (sql === null) throw new Error('PostgreSQL unavailable');
+		const tag: string = newUuidV7().slice(0, 8);
+		const envelopeStore = new PostgresEnvelopeApplicationStore(sql);
+		const envelopeApp = new EnvelopeApplication(envelopeStore);
+		const readyApp = new EnvelopeReadyApplication(new PostgresEnvelopeReadyStore(sql));
+		const dashboard = new PostgresDashboardStore(sql);
+		const actor = { id: ownerId, createdByUserId: ownerId, actorType: 'user' as const };
+
+		const created = await envelopeApp.create(actor, {
+			idempotencyKey: `create-unicode-${tag}`,
+			title: `ÜBERPRÜFUNG-SYNC-${tag}`
+		});
+		expect(created.outcome).toBe('created');
+		if (created.outcome !== 'created') throw new Error('Expected created envelope');
+		const createdId: string = created.envelope.id;
+
+		const byCreatedTitle = await dashboard.readDashboard(
+			CALLER,
+			query({ query: `überprüfung-sync-${tag}` })
+		);
+		expect(byCreatedTitle.items.map((item) => item.envelope.id)).toEqual([createdId]);
+
+		await sql`UPDATE envelope
+			SET repository_generation = 1,
+				repository_head = ${COMMIT_SHA},
+				repository_archive_key = 'archives/a.git.gz',
+				repository_archive_sha256 = ${'a'.repeat(64)}
+			WHERE id = ${createdId}`;
+
+		const readyResult = await readyApp.ready(actor, createdId, {
+			idempotencyKey: `ready-unicode-${tag}`,
+			expectedGeneration: 1,
+			recipients: [
+				{
+					email: `elodie-sync-${tag}@example.com`,
+					name: `ÉLODIE-SYNC-${tag}`,
+					role: 'signer',
+					locale: 'en',
+					routingOrder: 1
+				}
+			]
+		});
+		expect(readyResult.outcome).toBe('published');
+
+		const byReadyRecipient = await dashboard.readDashboard(
+			CALLER,
+			query({ query: `élodie-sync-${tag}` })
+		);
+		expect(byReadyRecipient.items.map((item) => item.envelope.id)).toEqual([createdId]);
+
+		const seeded = await seedValues();
+		await sql`INSERT INTO envelope (id, created_by_user_id, title, title_search, status,
+			repository_generation, repository_head, repository_archive_key, repository_archive_sha256,
+			sent_commit_sha, created_at, updated_at)
+			VALUES (${SIGNER_CHANGE_ENVELOPE_ID}, ${ownerId}, ${`Handover-${tag}`}, ${normalizeSearchText(`Handover-${tag}`)},
+				'sent', 1, ${COMMIT_SHA}, 'archive', ${'e'.repeat(64)}, ${COMMIT_SHA},
+				${SENT_AT}::timestamptz, ${SENT_AT}::timestamptz)`;
+		await sql`INSERT INTO recipient (id, envelope_id, role, routing_order, name, name_search, email,
+			locale, status, capability_hash, capability_expires_at, created_at, updated_at,
+			signer_change_allowed)
+			VALUES (${SIGNER_CHANGE_RECIPIENT_ID}, ${SIGNER_CHANGE_ENVELOPE_ID}, 'signer', 1,
+				${`ÉLODIE-OLD-${tag}`}, ${normalizeSearchText(`ÉLODIE-OLD-${tag}`)},
+				${`elodie-old-${tag}@example.test`}, 'ja', 'pending', ${seeded.tokenHash},
+				${seeded.options.expiresAt}::timestamptz, ${SENT_AT}::timestamptz, ${SENT_AT}::timestamptz, true)`;
+		await sql`INSERT INTO delivery_outbox (id, envelope_id, recipient_id, kind, status,
+			capability_hash, reserved_capability_expires_at, sealed_capability, sealing_key_id,
+			sealed_capability_sha256, available_at, attempts, created_at, updated_at, retryable)
+			VALUES (${OUTBOX_ID}, ${SIGNER_CHANGE_ENVELOPE_ID}, ${SIGNER_CHANGE_RECIPIENT_ID},
+				'recipient_invitation', 'delivered', ${seeded.tokenHash},
+				${seeded.options.expiresAt}::timestamptz, NULL, 'key-1', ${'c'.repeat(64)},
+				${SENT_AT}::timestamptz, 0, ${SENT_AT}::timestamptz, ${SENT_AT}::timestamptz, false)`;
+		await sql`INSERT INTO audit_event (id, envelope_id, sequence, event_type, actor_type, actor_id,
+			payload_json, previous_hash, event_hash, occurred_at)
+			VALUES (${AUDIT_ID}, ${SIGNER_CHANGE_ENVELOPE_ID}, 1, 'envelope.sent', 'user', ${ownerId},
+				'{}', ${'0'.repeat(64)}, ${AUDIT_HASH}, ${SENT_AT}::timestamptz)`;
+
+		const { application: signerChangeApp } = signerChangeApplication(
+			new PostgresRecipientSignerChangeStore(sql)
+		);
+		const changed = await signerChangeApp.change(
+			changeInput(seeded.token, {
+				name: `ÜBERPRÜFER-NEW-${tag}`,
+				email: `muller-${tag}@example.test`
+			})
+		);
+		expect(changed).toEqual({
+			outcome: 'published',
+			result: {
+				envelopeId: SIGNER_CHANGE_ENVELOPE_ID,
+				recipientId: SIGNER_CHANGE_RECIPIENT_ID,
+				changedAt: SIGNER_CHANGE_NOW.toISOString()
+			}
+		});
+
+		const byNewSigner = await dashboard.readDashboard(
+			CALLER,
+			query({ query: `überprüfer-new-${tag}` })
+		);
+		expect(byNewSigner.items.map((item) => item.envelope.id)).toEqual([SIGNER_CHANGE_ENVELOPE_ID]);
+		const byOldSigner = await dashboard.readDashboard(
+			CALLER,
+			query({ query: `élodie-old-${tag}` })
+		);
+		expect(byOldSigner.items).toHaveLength(0);
 	});
 });

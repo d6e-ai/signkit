@@ -20,6 +20,7 @@ import {
 	createEnvelopeFieldsHandler
 } from './envelope-fields';
 import { createEnvelopeHttpHandlers } from './envelopes';
+import { createEnvelopeIssueHandler } from './envelope-issue';
 import { createEnvelopeReadyHandler } from './envelope-ready';
 import { createEnvelopeReopenHandler } from './envelope-reopen';
 import { createEnvelopeSendHandler } from './envelope-send';
@@ -586,6 +587,26 @@ describe('API key mutation surface', () => {
 			}
 		],
 		[
+			'POST /api/v1/envelopes/{envelopeId}/issue',
+			'envelopes:send',
+			async () => {
+				const issue = vi.fn(async () => ({ outcome: 'integrity_error' as const }));
+				const response: Response = await createEnvelopeIssueHandler(() => ({ issue }))(
+					event({
+						pathname: `/api/v1/envelopes/${ENVELOPE_ID}/issue`,
+						method: 'POST',
+						params: { envelopeId: ENVELOPE_ID },
+						body: JSON.stringify({ expectedGeneration: 1 }),
+						apiKeyAuthentication: {
+							state: 'authenticated',
+							principal: principal({ scopes: ['envelopes:send'] })
+						}
+					})
+				);
+				return { response, called: issue.mock.calls.length === 1 };
+			}
+		],
+		[
 			'POST /api/v1/envelopes/{envelopeId}/completion-artifact/retry',
 			'envelopes:send',
 			async () => {
@@ -783,6 +804,18 @@ describe('API key mutation surface', () => {
 				)
 		],
 		[
+			'POST /api/v1/envelopes/{envelopeId}/issue',
+			async (): Promise<Response> =>
+				createEnvelopeIssueHandler(() => null)(
+					event({
+						pathname: `/api/v1/envelopes/${ENVELOPE_ID}/issue`,
+						method: 'POST',
+						params: { envelopeId: ENVELOPE_ID },
+						apiKeyAuthentication: { state: 'authenticated', principal: principal() }
+					})
+				)
+		],
+		[
 			'POST /api/v1/envelopes/{envelopeId}/void',
 			async (): Promise<Response> =>
 				createEnvelopeVoidHandler(() => null)(
@@ -837,6 +870,18 @@ describe('API key mutation surface', () => {
 					event({
 						pathname: '/api/v1/envelopes',
 						method: 'POST',
+						apiKeyAuthentication: { state: 'invalid_token' }
+					})
+				)
+		],
+		[
+			'POST /api/v1/envelopes/{envelopeId}/issue',
+			async (): Promise<Response> =>
+				createEnvelopeIssueHandler(() => null)(
+					event({
+						pathname: `/api/v1/envelopes/${ENVELOPE_ID}/issue`,
+						method: 'POST',
+						params: { envelopeId: ENVELOPE_ID },
 						apiKeyAuthentication: { state: 'invalid_token' }
 					})
 				)

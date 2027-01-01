@@ -73,7 +73,12 @@ deleted, or substituted row fails closed. Every actionable (signer/approver) rec
 resolve to a verified `recipient.signed` event and an approver's to a verified `recipient.approved`
 event, one can never stand in for the other — with a matching actor and timestamp, rather than
 trusting an unverified subselect; a non-actionable (viewer/prefill/cc) recipient must carry no
-signed or approved decision at all. None of this is a tamper-proof guarantee: an adversary with
+signed or approved decision at all. One-way issued envelopes (`envelope.issued` immediately followed
+by `envelope.completed` with the same `user` or `agent` actor) instead verify exact set equality
+between the SQL recipient rows and `envelope.issued`'s `cc`-only roster (allowing zero recipients),
+require zero fields, zero counterparty signing/approval/send events, and an attested
+`documentSetHash`; standard signing flows without `envelope.issued` still require a `recipient`
+actor on `envelope.completed` and at least one actionable recipient. None of this is a tamper-proof guarantee: an adversary with
 direct database write access who rewrites every event in the chain and recomputes every hash
 consistently would still pass. Detecting that class of whole-chain rewrite needs an external
 signed/published anchor (for example, a hash checkpoint written to a separate, append-only system)

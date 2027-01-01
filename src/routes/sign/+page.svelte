@@ -8,7 +8,7 @@
 </script>
 
 <svelte:head>
-	<title>{m.signing_page_title()} — {m.app_name()}</title>
+	<title>{m.signing_page_title()} — {data.branding?.name ?? m.app_name()}</title>
 	<meta name="robots" content="noindex,nofollow,noarchive" />
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>

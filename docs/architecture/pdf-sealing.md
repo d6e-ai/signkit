@@ -25,7 +25,9 @@ to “certification signature” in API names, storage names, audit events, logs
 
 Sealing adds cryptographic evidence; it does not decide legal effect. Product copy must not describe
 B-B, B-T, or their certificate as an advanced or qualified signature without a separate, explicit
-qualification result from an appropriate trust and identity design.
+qualification result from an appropriate trust and identity design. For the Japanese Electronic
+Signatures Act Article 2(1) and Article 3 mapping, configuration claims, and open legal questions,
+see [Japan e-signature assessment](japan-esignature-legal-assessment.md).
 
 ## Profiles
 
@@ -237,9 +239,13 @@ The instance API authorizes scheduling a seal request. The provider's key servic
 private operation. Scheduling credentials can request a short-lived grant from the trusted
 instruction issuer. The issuer loads the completion from an independently administered recipient and
 publication plane. It verifies the audit chain and required #284 instructions, re-derives the
-completion manifest and field digests, and binds the exact executed PDF to that manifest. It accepts
-at least one actual signer and rejects versionless sends, approval-only completions, and
-evidence-summary PDFs. [Signing instructions](recipient-workflow.md#signing-instructions).
+completion manifest and field digests, and binds the exact executed PDF to that manifest. By
+default it accepts at least one actual signer and rejects versionless sends, approval-only
+completions, one-way issuances, and evidence-summary PDFs. When the authority policy explicitly
+opts in (`allowOneWayIssuance: true`), it also authorizes verified one-way issued envelopes
+(`envelope.issued` immediately followed by `envelope.completed`, zero fields, and `cc`-only
+recipients), binding the JWS `sentEventHash` claim to the verified `envelope.issued` event hash.
+[Signing instructions](recipient-workflow.md#signing-instructions).
 
 The issuer signs a grant for a specific issuer, audience, envelope, operation ID, completed evidence
 digest, sent event hash, executed PDF digest and byte size, certificate and policy tuple. Grants use

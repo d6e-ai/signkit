@@ -10,6 +10,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - create-signkit extracts release bundles with tar 8.1.12 instead of 7.5.x, which fixes the published node-tar advisories. Extraction is also stricter: it still checks every member before it writes any file, and now also refuses input that is not gzip, a decompressed stream larger than the extraction caps allow, member types that tar skips, and any member described by a PAX or GNU long-name header. The docs already excluded those headers, but tar 7 applied them to the next member without reporting them, so they were not refused. Published SignKit bundles contain none of these and extract as before. This takes effect when create-signkit is next published. See [create-signkit](docs/architecture/create-signkit.md) ([#337](https://github.com/d6e-ai/signkit/pull/337)).
 
+## [1.3.1] - 2026-12-26
+
+SignKit 1.3.1 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
+### Fixed
+
+- With PostgreSQL, envelopes whose signing links have all lapsed are moved to `expired` again. The expiry drain (`POST /api/v1/system/envelopes/expiry-drain`) failed with an SQL error and answered 503 whenever an envelope was due, so none expired. Envelopes already overdue expire on the next runs after the upgrade, 25 per run; D1 servers were not affected ([#357](https://github.com/d6e-ai/signkit/pull/357)).
+- "Make white background transparent" in the "Stamp" tab of the signing dialog now also clears the paper of a seal photographed on grey, yellowish, or unevenly lit paper, and is ticked for such a photo as it is for a white scan. Such a photo used to keep its paper, which covered the text beneath it in the executed PDF. White scans, transparent PNGs, and images with the option off give the same result as before, and a photo whose paper cannot be told apart from the seal is left as it is. The correction happens in the browser; the API and the stored image format are unchanged ([#358](https://github.com/d6e-ai/signkit/pull/358)).
+
+### Security
+
+- No change to authentication or authorization. With PostgreSQL, the unused signing links of an overdue envelope are revoked when it expires, as on D1. The server still validates every signature image. The residual risks listed for 1.0.0 still apply.
+
+## [1.3.0] - 2026-12-25
+
+SignKit 1.3.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
+### Added
+
+- Signers can stamp a signature or initials field with a round Japanese seal (hanko) from the new "Stamp" tab of the signing dialog: either one drawn from an editable name, or an uploaded PNG, JPEG, or WebP image of up to 5 MB whose white background can be made transparent. The image is resized in the browser and stored as the same bounded signature image a drawn signature uses, so the API, the audit record, and the executed PDF are unchanged ([#353](https://github.com/d6e-ai/signkit/pull/353)).
+- `GET /api/v1/envelopes/{envelopeId}/deliveries` now returns `retryable`, which says whether an email that was not delivered is tried again, and the OpenAPI document describes the whole response, including what `errorCode` means. See [operator reads](docs/architecture/envelope-model.md#operator-reads-and-fields) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
+### Changed
+
+- Sending an envelope or reissuing a link now starts sending right away instead of waiting for the next scheduled run: up to five of the emails that are due, oldest first. The scheduled run still sends the rest and every retry. A server invitation that D6E Auth could not take is retried right away in the same way. Failures are logged like those of the scheduled run, so existing alerts cover them (see [maintenance monitoring](docs/operations/maintenance-monitoring.md#what-gets-logged-and-when)) ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+- On Cloudflare Workers, reaching the daily email limit is now recorded as `e_quota_exceeded` instead of `e_daily_limit_exceeded`. It is retried as before ([#354](https://github.com/d6e-ai/signkit/pull/354)).
+
+### Fixed
+
+- On Cloudflare Workers, a slow or unanswered read of the branding cache can no longer hold up recipient pages (`/s`, `/sign`, `/c`) or `/branding/logo` indefinitely. Each read now ends after 500 ms and counts as a cache miss: the server asks D6E Auth instead and, if that fails too, reuses the branding it still has in memory or shows SignKit's own name. This is a precaution; brand names, logos, and cache lifetimes are unchanged. See [recipient-page branding](docs/architecture/recipient-branding.md#caching-and-failure-fallback) ([#350](https://github.com/d6e-ai/signkit/pull/350)).
+- Reissuing the link of a recipient who had already opened the request now sends them the new link. The old link stopped working as intended, but the invitation email with the replacement was never sent, on both D1 and PostgreSQL, so the recipient could not finish signing. No migration. Replacements that an earlier version refused are not sent after the upgrade: reissue the link again for those recipients. See [recipient capability reissue](docs/architecture/recipient-capability-reissue.md) ([#355](https://github.com/d6e-ai/signkit/pull/355)).
+
+### Security
+
+- No change to authentication or authorization. A reissued link is emailed only while its recipient can still act on it, and earlier links stay revoked. Uploaded seal images are re-encoded in the browser, and the server still validates every signature image. The residual risks listed for 1.0.0 still apply.
+
+## [1.2.0] - 2026-12-25
+
+SignKit 1.2.0 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
+
+### Added
+
+- Recipient pages (`/sign`, `/c`) show the OEM brand name and logo that D6E Auth returns for this server (`GET /api/v1/console/server-branding`), still served by SignKit itself: the logo is proxied at `/branding/logo`, so the pages' content security policy is unchanged. Results are cached, and SignKit's own name is shown when none is set, the endpoint is missing, or D6E Auth is unavailable. No new settings or migration. See [recipient-page branding](docs/architecture/recipient-branding.md) ([#346](https://github.com/d6e-ai/signkit/pull/346)).
+
+### Changed
+
+- Dependency updates from dependabot for npm, the Rust CLI, and GitHub Actions ([#336](https://github.com/d6e-ai/signkit/pull/336)).
+
+### Fixed
+
+- On Cloudflare Workers, invitation notes to D6E Auth, their withdrawals, webhook deliveries, and the DNS-over-HTTPS check of webhook hosts are sent. They used `redirect: 'error'`, which Workers rejects before sending the request, so none of them left the server; Node servers were not affected. Redirects are still refused and never followed. Invitation notes and webhook deliveries with attempts left are retried after the upgrade, but one that already failed for good is not: create a new invitation for an invitee who received no email ([#347](https://github.com/d6e-ai/signkit/issues/347)).
+
+### Security
+
+- No change to authentication or authorization. The brand name and logo address are read from D6E Auth with the server's existing credentials, which are never sent with the logo request; the logo must be an allowed image type and is served from SignKit's own origin under a restrictive content security policy. The residual risks listed for 1.0.0 still apply.
+
 ## [1.1.0] - 2026-12-22
 
 SignKit 1.1.0 (app and Rust CLI). create-signkit is unchanged: create-signkit 1.0.0 installs and upgrades to this release.

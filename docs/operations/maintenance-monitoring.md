@@ -3,7 +3,7 @@
 Status: operational runbook for the scheduled drain/sweep dispatcher and the maintenance health read
 
 Every protected drain/sweep endpoint (`/api/v1/system/**/drain`, `**/reseal-sweep`,
-`objects/orphan-sweep`, `instance-display/maintain`) returns a bounded batch result: counts such as `claimed`,
+`objects/orphan-sweep`, `instance-display/maintain`, `dashboard-search/backfill`) returns a bounded batch result: counts such as `claimed`,
 `delivered`, `retryableFailed`, `permanentlyFailed`, and `integrityFailed`, plus a
 per-item `outcomes`/`items` array. The per-item array is never logged anywhere in
 this system — it can carry delivery/job identifiers — but the aggregate counts are
@@ -40,6 +40,12 @@ of the body; if that body is missing, malformed, or over the size bound, it logs
 `scheduled_maintenance_batch_summary_unavailable` (`console.warn`) exactly once
 rather than staying silent — an unreadable batch result is itself an operational
 signal.
+
+The immediate drain that a send, a reissue, or a server invitation starts has no
+HTTP response of its own, but it logs its batch the same way, under the `job` names
+`immediate delivery drain` and `immediate instance invitation delivery drain`. A
+delivery refused for good on its first attempt is normally reported there: it is
+never retried, so no scheduled run sees it again.
 
 All of the above, and every drain/sweep route's own resolution/processing-failure
 log (`*_drain_failed`, `*_drain_resolution_failed`, and so on), only ever include

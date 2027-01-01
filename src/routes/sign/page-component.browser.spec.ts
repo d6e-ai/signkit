@@ -40,7 +40,8 @@ function data(overrides: Partial<{ role: 'signer' | 'viewer' }> = {}): PageData 
 		],
 		source: 'legacy' as const,
 		fields: overrides.role === 'signer' ? [signatureField] : [],
-		fieldGeneration: 1
+		fieldGeneration: 1,
+		branding: null
 	} as PageData;
 }
 

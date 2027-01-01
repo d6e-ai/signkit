@@ -61,7 +61,8 @@ const releaseSchema = z
 			SEAL_EVIDENCE_BUCKET: identifier,
 			SEAL_LEDGER_DB_ID: z.uuid(),
 			SEAL_RESULT_BUCKET: identifier,
-			SEAL_LOCATION_HINT: z.enum(SEAL_LOCATION_HINTS).optional()
+			SEAL_LOCATION_HINT: z.enum(SEAL_LOCATION_HINTS).optional(),
+			SEAL_ALLOW_ONE_WAY_ISSUANCE: z.enum(['true', 'false']).optional()
 		}),
 		deploy: z.strictObject({
 			issuer: target,

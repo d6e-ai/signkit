@@ -14,6 +14,7 @@ interface D1DeliveryStatusRow {
 	recipient_role: RecipientRole | null;
 	routing_order: number | null;
 	delivery_status: DeliveryStatus | null;
+	retryable: number | null;
 	attempts: number | null;
 	available_at: string | null;
 	delivered_at: string | null;
@@ -41,6 +42,8 @@ export class D1DeliveryStatusStore implements DeliveryStatusStore {
 				row.recipient_role === null ||
 				row.routing_order === null ||
 				row.delivery_status === null ||
+				row.retryable === null ||
+				(row.retryable !== 0 && row.retryable !== 1) ||
 				row.attempts === null ||
 				row.delivery_updated_at === null
 			) {
@@ -52,6 +55,7 @@ export class D1DeliveryStatusStore implements DeliveryStatusStore {
 				recipientRole: row.recipient_role,
 				routingOrder: row.routing_order,
 				status: row.delivery_status,
+				retryable: row.retryable === 1,
 				attempts: row.attempts,
 				availableAt: row.available_at,
 				deliveredAt: row.delivered_at,
@@ -74,6 +78,7 @@ export const D1_DELIVERY_STATUS_QUERY: string = `SELECT envelope.id AS envelope_
 		recipient.role AS recipient_role,
 		recipient.routing_order,
 		delivery.status AS delivery_status,
+		delivery.retryable,
 		delivery.attempts,
 		delivery.available_at,
 		delivery.delivered_at,

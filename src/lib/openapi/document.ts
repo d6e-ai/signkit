@@ -785,6 +785,70 @@ const SEND_ENVELOPE_REQUEST: Record<string, unknown> = {
 	}
 };
 
+const ISSUE_ENVELOPE_REQUEST: Record<string, unknown> = {
+	type: 'object',
+	required: ['expectedGeneration'],
+	properties: {
+		expectedGeneration: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+		recipients: {
+			type: 'array',
+			minItems: 0,
+			maxItems: 50,
+			description:
+				'Optional CC-only notification recipients. Omit or pass an empty array to issue without recipient mail delivery.',
+			items: {
+				type: 'object',
+				required: ['email', 'name', 'role', 'locale'],
+				properties: {
+					email: RECIPIENT_EMAIL,
+					name: { type: 'string', minLength: 1, maxLength: 200 },
+					role: { type: 'string', enum: ['cc'] },
+					locale: { type: 'string', enum: ['en', 'ja'] }
+				},
+				additionalProperties: false
+			}
+		}
+	},
+	additionalProperties: false
+};
+
+const ISSUE_ENVELOPE_RECEIPT: Record<string, unknown> = {
+	type: 'object',
+	required: ['issued'],
+	properties: {
+		issued: {
+			type: 'object',
+			required: [
+				'envelopeId',
+				'status',
+				'generation',
+				'commitSha',
+				'documentSetHash',
+				'recipients',
+				'completedAt',
+				'issueAuditEventId',
+				'completedAuditEventId'
+			],
+			properties: {
+				envelopeId: UUIDV7,
+				status: { type: 'string', enum: ['completed'] },
+				generation: { type: 'integer', minimum: 1 },
+				commitSha: { type: 'string' },
+				documentSetHash: { type: 'string' },
+				recipients: {
+					type: 'array',
+					items: { $ref: '#/components/schemas/EnvelopeRecipient' }
+				},
+				completedAt: { type: 'string', format: 'date-time' },
+				issueAuditEventId: UUIDV7,
+				completedAuditEventId: UUIDV7
+			},
+			additionalProperties: false
+		}
+	},
+	additionalProperties: false
+};
+
 const SEND_ENVELOPE_RECEIPT: Record<string, unknown> = {
 	type: 'object',
 	required: ['sent'],
@@ -878,6 +942,74 @@ const JSON_BODY: Record<string, unknown> = {
 // dropped, never any other timezone offset.
 const COMPLETION_FAILED_AT_PATTERN: string =
 	'^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$';
+
+const ENVELOPE_DELIVERY_ITEM: Record<string, unknown> = {
+	type: 'object',
+	required: [
+		'recipientId',
+		'recipientRole',
+		'routingOrder',
+		'status',
+		'retryable',
+		'attempts',
+		'availableAt',
+		'deliveredAt',
+		'updatedAt',
+		'errorCode'
+	],
+	additionalProperties: false,
+	properties: {
+		recipientId: UUIDV7,
+		recipientRole: { type: 'string', enum: ['signer', 'approver', 'viewer', 'prefill', 'cc'] },
+		routingOrder: { type: 'integer', minimum: 1 },
+		status: { type: 'string', enum: ['blocked', 'pending', 'processing', 'delivered', 'failed'] },
+		retryable: {
+			type: 'boolean',
+			description:
+				'True while this delivery may still be scheduled or retried (including retryable transient failures); false once delivered or permanently failed.'
+		},
+		attempts: { type: 'integer', minimum: 0 },
+		availableAt: { type: ['string', 'null'], format: 'date-time' },
+		deliveredAt: { type: ['string', 'null'], format: 'date-time' },
+		updatedAt: { type: 'string', format: 'date-time' },
+		errorCode: {
+			type: ['string', 'null'],
+			pattern: '^[a-z][a-z0-9_]{1,64}$',
+			description:
+				'Sanitized machine code for why this delivery has not been delivered. After a failed attempt it names the failure (such as e_quota_exceeded, mail_rate_limited, delivery_attempts_exhausted, or recipient_rejected). When SignKit called the delivery off, possibly before any attempt, it names the reason and retryable is false: envelope_terminal (the envelope was completed, declined, voided, or expired), capability_superseded (a newer link replaced this one), or delivery_not_eligible (when the delivery was due, the link had expired or been revoked, or the recipient no longer needed it). Null until a failure or cancellation and cleared once delivered; never contains raw provider messages or credentials.'
+		}
+	}
+};
+
+const ENVELOPE_DELIVERIES_RESPONSE: Record<string, unknown> = {
+	type: 'object',
+	required: ['delivery'],
+	additionalProperties: false,
+	properties: {
+		delivery: {
+			type: 'object',
+			required: ['envelopeId', 'envelopeStatus', 'deliveries'],
+			additionalProperties: false,
+			properties: {
+				envelopeId: UUIDV7,
+				envelopeStatus: {
+					type: 'string',
+					enum: [
+						'draft',
+						'ready',
+						'sent',
+						'in_progress',
+						'completed',
+						'declined',
+						'expired',
+						'voided'
+					]
+				},
+				deliveries: { type: 'array', items: { $ref: '#/components/schemas/EnvelopeDeliveryItem' } }
+			}
+		}
+	}
+};
 
 const CURRENT_COMPLETION_DELIVERY_ITEM: Record<string, unknown> = {
 	type: 'object',
@@ -1152,7 +1284,7 @@ const dashboardQueryParam = {
 	required: false,
 	schema: { type: 'string', maxLength: 200 },
 	description:
-		'Bounded literal search over the envelope title and recipient name/email. ASCII case folding and exact Unicode matches are supported; broader Unicode case folding parity is tracked in issue #236. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
+		'Bounded literal substring search over the envelope title and recipient name/email with `%`, `_`, and `\\` escaped. Matching uses portable, locale-neutral Unicode NFC normalization and default lowercasing across D1 and PostgreSQL; diacritics are preserved (not stripped), and locale-specific mappings (such as Turkish I/ı), NFKC width folding, and German ß/ss expansion are not applied. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
 };
 
 const dashboardCursorParam = {
@@ -2197,6 +2329,44 @@ export function openApiDocument(): Record<string, unknown> {
 					})
 				})
 			},
+			'/api/v1/envelopes/{envelopeId}/issue': {
+				post: op({
+					summary: 'Issue a draft envelope one-way without counterparty signers or approvers',
+					description:
+						'Freezes the committed document set directly into a completed envelope (recording `envelope.issued` followed immediately by `envelope.completed`) with zero recipients or optional CC-only notification recipients. Completion artifacts publish asynchronously (`envelope.completion_artifact_published`), after which `POST /api/v1/envelopes/{envelopeId}/pdf-seal` may be requested.',
+					operationId: 'issueEnvelope',
+					tags: ['Envelopes'],
+					parameters: [envelopeIdParam, idempotencyHeader],
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: { $ref: '#/components/schemas/IssueEnvelopeRequest' }
+							}
+						}
+					},
+					responses: {
+						'200': {
+							description: 'Issued or safely replayed',
+							headers: { 'Idempotency-Replayed': idempotencyReplayedHeader },
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/IssueEnvelopeReceipt' }
+								}
+							}
+						},
+						'400': {
+							description:
+								'Validation error or completion budget exceeded (`urn:signkit:problem:send-completion-budget-exceeded`)',
+							content: {
+								'application/problem+json': {
+									schema: { $ref: '#/components/schemas/ProblemDetail' }
+								}
+							}
+						}
+					}
+				})
+			},
 			'/api/v1/envelopes/{envelopeId}/send': {
 				post: op({
 					summary: 'Send a ready envelope',
@@ -2241,9 +2411,13 @@ export function openApiDocument(): Record<string, unknown> {
 				get: op({
 					summary: 'Read invitation delivery status',
 					operationId: 'getEnvelopeDeliveries',
+					description:
+						'Safe invitation delivery status read: recipient ID, role, routing order, delivery status, retryable flag, attempts, schedule/delivery timestamps, and sanitized errorCode (the latest failure or the reason the delivery was called off; null until then and cleared once delivered). Never exposes recipient PII, capability tokens, provider response bodies, or internal outbox IDs.',
 					tags: ['Envelopes'],
 					parameters: [envelopeIdParam],
-					responses: jsonResponse('200', 'Delivery status', { type: 'object' })
+					responses: jsonResponse('200', 'Delivery status', {
+						$ref: '#/components/schemas/EnvelopeDeliveriesResponse'
+					})
 				})
 			},
 			'/api/v1/envelopes/{envelopeId}/completion-artifact': {
@@ -2944,6 +3118,17 @@ export function openApiDocument(): Record<string, unknown> {
 					responses: jsonResponse('200', 'Maintenance batch result', { type: 'object' })
 				})
 			},
+			'/api/v1/system/dashboard-search/backfill': {
+				post: op({
+					summary: 'Backfill portable Unicode search keys for pre-migration rows',
+					description:
+						'Bounded, idempotent compare-and-set backfill that populates NULL envelope.title_search and recipient.name_search rows left by pre-migration non-ASCII records. Uses the same delivery-worker bearer authentication as other scheduled maintenance jobs.',
+					operationId: 'backfillDashboardSearchKeys',
+					tags: ['System', 'Dashboard'],
+					security: [{ DeliveryWorkerSecret: [] }],
+					responses: jsonResponse('200', 'Backfill batch result', { type: 'object' })
+				})
+			},
 			'/api/v1/api-keys': {
 				get: op({
 					summary: 'List API keys owned by the caller',
@@ -3501,12 +3686,16 @@ export function openApiDocument(): Record<string, unknown> {
 				PlaceFieldsReceipt: PLACE_FIELDS_RECEIPT,
 				SendEnvelopeRequest: SEND_ENVELOPE_REQUEST,
 				SendEnvelopeReceipt: SEND_ENVELOPE_RECEIPT,
+				IssueEnvelopeRequest: ISSUE_ENVELOPE_REQUEST,
+				IssueEnvelopeReceipt: ISSUE_ENVELOPE_RECEIPT,
 				VoidEnvelopeRequest: VOID_ENVELOPE_REQUEST,
 				VoidEnvelopeReceipt: VOID_ENVELOPE_RECEIPT,
 				DraftRevisionItem: DRAFT_REVISION_ITEM,
 				DraftRevisionHistoryPage: DRAFT_REVISION_HISTORY_PAGE,
 				DraftExactRevision: DRAFT_EXACT_REVISION,
 				RevisionDiff: REVISION_DIFF,
+				EnvelopeDeliveryItem: ENVELOPE_DELIVERY_ITEM,
+				EnvelopeDeliveriesResponse: ENVELOPE_DELIVERIES_RESPONSE,
 				CurrentCompletionDeliveryItem: CURRENT_COMPLETION_DELIVERY_ITEM,
 				CompletionDeliveriesResponse: COMPLETION_DELIVERIES_RESPONSE,
 				CompletionAccessReissueReceipt: COMPLETION_ACCESS_REISSUE_RECEIPT,

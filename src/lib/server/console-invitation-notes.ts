@@ -102,8 +102,10 @@ async function send(
 					...(body === undefined ? {} : { 'content-type': 'application/json' })
 				},
 				...(body === undefined ? {} : { body }),
-				// The client secret must never follow a redirect elsewhere.
-				redirect: 'error',
+				// The client secret must never follow a redirect elsewhere: a 3xx is
+				// returned as is and handled as a failure below. (Cloudflare Workers
+				// rejects `redirect: 'error'` before sending the request.)
+				redirect: 'manual',
 				signal: AbortSignal.timeout(NOTE_TIMEOUT_MS)
 			}
 		);

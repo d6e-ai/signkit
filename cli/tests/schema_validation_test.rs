@@ -18,7 +18,7 @@ async fn test_example_flags_work_offline_without_credentials() {
     let _env =
         common::EnvScope::new(&[("SIGNKIT_BASE_URL", None), ("SIGNKIT_API_KEY", None)]).await;
 
-    let mutation_commands = ["commit", "ready", "fields", "send", "void"];
+    let mutation_commands = ["commit", "ready", "fields", "send", "issue", "void"];
     for cmd in mutation_commands {
         let cli = Cli::parse_from(["signkit", "envelopes", cmd, "--example"]);
         let exit_code = run_cli(cli).await;

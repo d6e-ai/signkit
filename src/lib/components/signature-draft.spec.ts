@@ -169,9 +169,15 @@ describe('signature draft', () => {
 		).toBeNull();
 	});
 
-	it('refuses to confirm a drawn signature until a well-formed asset ref exists', () => {
+	it('refuses to confirm a drawn or stamped signature until a well-formed asset ref exists', () => {
 		expect(
 			committedFromDraft({ mode: 'draw', typedValue: 'Alex Rivera', assetRef: '' })
 		).toBeNull();
+		expect(
+			committedFromDraft({ mode: 'stamp', typedValue: 'Alex Rivera', assetRef: '' })
+		).toBeNull();
+		expect(committedFromDraft({ mode: 'stamp', typedValue: 'Alex Rivera', assetRef })).toBe(
+			assetRef
+		);
 	});
 });

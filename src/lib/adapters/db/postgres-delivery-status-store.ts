@@ -15,6 +15,7 @@ interface PostgresDeliveryStatusRow {
 	recipientRole: RecipientRole | null;
 	routingOrder: number | null;
 	deliveryStatus: DeliveryStatus | null;
+	retryable: boolean | null;
 	attempts: number | null;
 	availableAt: string | Date | null;
 	deliveredAt: string | Date | null;
@@ -36,6 +37,7 @@ export class PostgresDeliveryStatusStore implements DeliveryStatusStore {
 				recipient.role AS "recipientRole",
 				recipient.routing_order AS "routingOrder",
 				delivery.status AS "deliveryStatus",
+				delivery.retryable,
 				delivery.attempts,
 				delivery.available_at AS "availableAt",
 				delivery.delivered_at AS "deliveredAt",
@@ -60,6 +62,7 @@ export class PostgresDeliveryStatusStore implements DeliveryStatusStore {
 				row.recipientRole === null ||
 				row.routingOrder === null ||
 				row.deliveryStatus === null ||
+				row.retryable === null ||
 				row.attempts === null ||
 				row.deliveryUpdatedAt === null
 			) {
@@ -71,6 +74,7 @@ export class PostgresDeliveryStatusStore implements DeliveryStatusStore {
 				recipientRole: row.recipientRole,
 				routingOrder: row.routingOrder,
 				status: row.deliveryStatus,
+				retryable: row.retryable,
 				attempts: row.attempts,
 				availableAt: optionalIso(row.availableAt),
 				deliveredAt: optionalIso(row.deliveredAt),

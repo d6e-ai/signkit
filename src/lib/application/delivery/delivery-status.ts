@@ -9,6 +9,7 @@ export interface PublicDeliveryStatus {
 	recipientRole: StoredEnvelopeDeliveryStatus['deliveries'][number]['recipientRole'];
 	routingOrder: number;
 	status: StoredEnvelopeDeliveryStatus['deliveries'][number]['status'];
+	retryable: boolean;
 	attempts: number;
 	availableAt: string | null;
 	deliveredAt: string | null;
@@ -37,6 +38,7 @@ export class DeliveryStatusService {
 				recipientRole: delivery.recipientRole,
 				routingOrder: delivery.routingOrder,
 				status: delivery.status,
+				retryable: delivery.retryable,
 				attempts: delivery.attempts,
 				availableAt: delivery.availableAt,
 				deliveredAt: delivery.deliveredAt,

@@ -2,6 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { EnvelopeExpiryDrainService } from '$lib/application/delivery/envelope-expiry-service';
 import { D1EnvelopeExpiryStore } from './d1-envelope-expiry-store';
+import {
+	itExpiresLapsedEnvelopes,
+	type EnvelopeExpiryDatabase
+} from './envelope-expiry-test-support';
 import { applyD1Migrations, sqliteD1Database } from './sqlite-d1-test-support';
 
 const ENVELOPE_ID: string = '01900000-0000-7000-8000-000000000001';
@@ -233,4 +237,20 @@ describe('D1 envelope expiry store integration', () => {
 			sqlite.close();
 		}
 	});
+});
+
+async function openDatabase(): Promise<EnvelopeExpiryDatabase> {
+	const { sqlite, d1 } = database();
+	sqlite.exec(`INSERT INTO instance_member (user_id, role, status, created_at, updated_at)
+		VALUES ('user-1', 'owner', 'active', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`);
+	return {
+		store: new D1EnvelopeExpiryStore(d1),
+		execute: async (statement: string): Promise<void> => sqlite.exec(statement),
+		query: async (statement: string): Promise<readonly Record<string, unknown>[]> =>
+			sqlite.prepare(statement).all()
+	};
+}
+
+describe('D1 envelope expiry, shared with PostgreSQL', () => {
+	itExpiresLapsedEnvelopes(openDatabase);
 });

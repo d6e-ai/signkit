@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startRedirectServer } from '$lib/testing/redirect-server';
 
 const privateEnv = vi.hoisted<Record<string, string | undefined>>(() => ({}));
 vi.mock('$env/dynamic/private', () => ({ env: privateEnv }));
@@ -63,7 +64,7 @@ describe('consoleInvitationNotes', () => {
 		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe(`https://auth.example.com/api/v1/console/server-invitations/${INVITATION_ID}`);
 		expect(init.method).toBe('PUT');
-		expect(init.redirect).toBe('error');
+		expect(init.redirect).toBe('manual');
 		const headers = new Headers(init.headers);
 		expect(headers.get('authorization')).toBe(`Basic ${btoa('d6e_client:d6es_secret')}`);
 		expect(headers.get('content-type')).toBe('application/json');
@@ -140,6 +141,23 @@ describe('consoleInvitationNotes', () => {
 		expect(logged).toContain('401');
 		expect(logged).not.toContain('invitee@example.com');
 		expect(logged).not.toContain('d6es_secret');
+	});
+
+	it('reports a redirect as failed without contacting its target', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation((): void => undefined);
+		const server = await startRedirectServer(302);
+		try {
+			configure({ D6E_AUTH_BASE_URL: server.origin });
+			expect(await consoleInvitationNotes.note(NOTE, {})).toBe('failed');
+			expect(await consoleInvitationNotes.forget(INVITATION_ID, {})).toBe('failed');
+			expect(server.counts).toEqual({ redirected: 2, followed: 0 });
+		} finally {
+			await server.close();
+		}
+		expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+			{ event: 'console_invitation_note_failed', status: 302 },
+			{ event: 'console_invitation_note_withdraw_failed', status: 302 }
+		]);
 	});
 });
 

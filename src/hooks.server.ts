@@ -33,7 +33,7 @@ import { localePreferenceRedirect } from '$lib/server/locale-redirect';
 type InstanceMembership = NonNullable<App.Locals['instanceMembership']>;
 
 export function isLocaleExcludedPath(pathname: string): boolean {
-	return ['/api', '/.well-known', '/health', '/ready', '/webhooks', '/agent'].some(
+	return ['/api', '/.well-known', '/health', '/ready', '/webhooks', '/agent', '/branding'].some(
 		(prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
 	);
 }
@@ -44,6 +44,8 @@ export function isSessionExcludedPath(pathname: string): boolean {
 		pathname.startsWith('/api/v1/signing/') ||
 		pathname === '/api/v1/recipient' ||
 		pathname.startsWith('/api/v1/recipient/') ||
+		pathname === '/branding' ||
+		pathname.startsWith('/branding/') ||
 		isRecipientSurfacePath(pathname)
 	);
 }

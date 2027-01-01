@@ -189,11 +189,16 @@ async function storedObjectMatches(
 	}
 }
 
-type ValidatedSignaturePng =
+export type ValidatedSignaturePng =
 	{ outcome: 'ok' } | { outcome: 'too_large' } | { outcome: 'invalid_image' };
 
-/** The decode-cap checks `store()` applies to a fresh upload, factored out so {@link verifySignatureAssetReference} can re-apply them to bytes read back from the object store. */
-function validateSignaturePngBytes(bytes: Uint8Array): ValidatedSignaturePng {
+/**
+ * The decode-cap checks `store()` applies to a fresh upload, factored out so
+ * {@link verifySignatureAssetReference} can re-apply them to bytes read back
+ * from the object store, and so the signing page can size an uploaded seal
+ * image to what `store()` will accept.
+ */
+export function validateSignaturePngBytes(bytes: Uint8Array): ValidatedSignaturePng {
 	if (bytes.byteLength === 0 || bytes.byteLength > MAX_SIGNATURE_ASSET_BYTES) {
 		return { outcome: 'too_large' };
 	}
