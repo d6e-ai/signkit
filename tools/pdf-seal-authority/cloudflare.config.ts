@@ -25,6 +25,16 @@ function placement(): Record<string, ReturnType<typeof bindings.text>> {
 	return { SEAL_LOCATION_HINT: bindings.text(hint) };
 }
 
+/** Optional opt-in allowing the issuer to authorize one-way issued envelopes. */
+function oneWayIssuance(): Record<string, ReturnType<typeof bindings.text>> {
+	const value = process.env.SEAL_ALLOW_ONE_WAY_ISSUANCE;
+	if (value === undefined || value === '') return {};
+	if (value !== 'true' && value !== 'false') {
+		throw new Error('Invalid SEAL_ALLOW_ONE_WAY_ISSUANCE');
+	}
+	return { SEAL_ALLOW_ONE_WAY_ISSUANCE: bindings.text(value) };
+}
+
 function policy() {
 	return {
 		SEAL_CERTIFICATE_SHA256: bindings.text(setting('SEAL_CERTIFICATE_SHA256')),
@@ -54,6 +64,7 @@ function configure() {
 					workersDev: false,
 					env: {
 						...audience(),
+						...oneWayIssuance(),
 						EVIDENCE_DB: bindings.d1({ id: setting('SEAL_EVIDENCE_DB_ID') }),
 						EVIDENCE_OBJECTS: bindings.r2({ name: setting('SEAL_EVIDENCE_BUCKET') })
 					}

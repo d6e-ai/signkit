@@ -203,6 +203,124 @@ describe('verifyCompletionAuditChain', () => {
 			CompletionArtifactBoundExceededError
 		);
 	});
+
+	it('rejects non-terminal envelope.completed and operator completions without matching envelope.issued', async () => {
+		// Non-terminal envelope.completed earlier in a standard signing chain
+		const duplicateCompleted = await buildVerifiedAuditChain(CONTEXT, [
+			{
+				id: 'audit-event-1',
+				eventType: 'envelope.created',
+				actorType: 'user',
+				actorId: 'user-1',
+				occurredAt: '2026-09-11T00:00:00.000Z',
+				payload: { title: 'Test' }
+			},
+			{
+				id: 'audit-event-2',
+				eventType: 'envelope.completed',
+				actorType: 'user',
+				actorId: 'user-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: { completedAt: '2026-09-11T00:01:00.000Z' }
+			},
+			{
+				id: 'audit-event-3',
+				eventType: 'envelope.completed',
+				actorType: 'recipient',
+				actorId: 'recipient-1',
+				occurredAt: '2026-09-11T00:02:00.000Z',
+				payload: { completedAt: '2026-09-11T00:02:00.000Z' }
+			}
+		]);
+		await expect(verifyCompletionAuditChain(duplicateCompleted, CONTEXT, 5_000)).rejects.toThrow(
+			CompletionArtifactIntegrityError
+		);
+
+		// Operator-anchored envelope.completed with no preceding envelope.issued
+		const unanchoredOperator = await buildVerifiedAuditChain(CONTEXT, [
+			{
+				id: 'audit-event-1',
+				eventType: 'envelope.created',
+				actorType: 'user',
+				actorId: 'user-1',
+				occurredAt: '2026-09-11T00:00:00.000Z',
+				payload: { title: 'Test' }
+			},
+			{
+				id: 'audit-event-2',
+				eventType: 'envelope.completed',
+				actorType: 'user',
+				actorId: 'user-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: { completedAt: '2026-09-11T00:01:00.000Z' }
+			}
+		]);
+		await expect(verifyCompletionAuditChain(unanchoredOperator, CONTEXT, 5_000)).rejects.toThrow(
+			CompletionArtifactIntegrityError
+		);
+
+		// envelope.issued followed by recipient-anchored envelope.completed
+		const recipientAfterIssued = await buildVerifiedAuditChain(CONTEXT, [
+			{
+				id: 'audit-event-1',
+				eventType: 'envelope.created',
+				actorType: 'agent',
+				actorId: 'agent-1',
+				occurredAt: '2026-09-11T00:00:00.000Z',
+				payload: { title: 'Test' }
+			},
+			{
+				id: 'audit-event-2',
+				eventType: 'envelope.issued',
+				actorType: 'agent',
+				actorId: 'agent-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: {}
+			},
+			{
+				id: 'audit-event-3',
+				eventType: 'envelope.completed',
+				actorType: 'recipient',
+				actorId: 'recipient-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: {}
+			}
+		]);
+		await expect(verifyCompletionAuditChain(recipientAfterIssued, CONTEXT, 5_000)).rejects.toThrow(
+			CompletionArtifactIntegrityError
+		);
+
+		// Valid operator-anchored envelope.issued -> envelope.completed pair
+		const validOneWay = await buildVerifiedAuditChain(CONTEXT, [
+			{
+				id: 'audit-event-1',
+				eventType: 'envelope.created',
+				actorType: 'agent',
+				actorId: 'agent-1',
+				occurredAt: '2026-09-11T00:00:00.000Z',
+				payload: { title: 'Test' }
+			},
+			{
+				id: 'audit-event-2',
+				eventType: 'envelope.issued',
+				actorType: 'agent',
+				actorId: 'agent-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: {}
+			},
+			{
+				id: 'audit-event-3',
+				eventType: 'envelope.completed',
+				actorType: 'agent',
+				actorId: 'agent-1',
+				occurredAt: '2026-09-11T00:01:00.000Z',
+				payload: {}
+			}
+		]);
+		const verified = await verifyCompletionAuditChain(validOneWay, CONTEXT, 5_000);
+		expect(verified.proof.hashChainVerified).toBe(true);
+		expect(verified.proof.anchorEventId).toBe('audit-event-3');
+	});
 });
 
 describe('auditEventHashPreimage', () => {

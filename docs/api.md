@@ -33,8 +33,8 @@ The live OpenAPI 3.1 specification is discoverable at `GET /api/v1/openapi.json`
 
 - **Draft Models**: `DraftWorkspaceSnapshot`, `DocumentSetManifest`, `DocumentSetLeaf`, `MarkdownDocumentLeaf`, `PdfDocumentLeaf`
 - **Envelope Models**: `EnvelopeRecipient`, `EnvelopeField`, `FieldGeometry`
-- **Mutation Requests**: `DraftCommitRequest`, `ReadyEnvelopeRequest`, `PlaceFieldsRequest`, `SendEnvelopeRequest`, `VoidEnvelopeRequest`
-- **Mutation Receipts**: `DraftRevisionReceipt`, `ReadyEnvelopeReceipt`, `PlaceFieldsReceipt`, `SendEnvelopeReceipt`, `VoidEnvelopeReceipt`
+- **Mutation Requests**: `DraftCommitRequest`, `ReadyEnvelopeRequest`, `PlaceFieldsRequest`, `SendEnvelopeRequest`, `IssueEnvelopeRequest`, `VoidEnvelopeRequest`
+- **Mutation Receipts**: `DraftRevisionReceipt`, `ReadyEnvelopeReceipt`, `PlaceFieldsReceipt`, `SendEnvelopeReceipt`, `IssueEnvelopeReceipt`, `VoidEnvelopeReceipt`
 
 The `signkit openapi` CLI command retrieves this document for schema discovery.
 
@@ -59,6 +59,7 @@ The `signkit openapi` CLI command retrieves this document for schema discovery.
 | `GET`  | `/api/v1/envelopes/{envelopeId}/fields`               | Read complete authoring field set     | `drafts:write`   |
 | `POST` | `/api/v1/envelopes/{envelopeId}/fields`               | Place recipient fields                | `drafts:write`   |
 | `POST` | `/api/v1/envelopes/{envelopeId}/send`                 | Send a ready envelope                 | `envelopes:send` |
+| `POST` | `/api/v1/envelopes/{envelopeId}/issue`                | Issue a draft envelope one-way        | `envelopes:send` |
 | `POST` | `/api/v1/envelopes/{envelopeId}/void`                 | Void an active envelope               | `envelopes:send` |
 | `GET`  | `/api/v1/envelopes/{envelopeId}/deliveries`           | Read invitation status                | `envelopes:read` |
 | `GET`  | `/api/v1/envelopes/{envelopeId}/completion-artifact`  | Read completion publication status    | `envelopes:read` |
@@ -121,7 +122,7 @@ Decision requests require an `Idempotency-Key` and the expected envelope/recipie
 
 ## Completion artifacts
 
-After every actionable recipient completes, background reconciliation builds immutable JSON, Markdown, and PDF artifacts from the pinned document revision and SQL evidence. `GET /api/v1/completion-artifacts` and `/c/{token}` serve recipient completion grants. Completion PDFs are visual evidence, not PAdES-certified signatures.
+After every actionable recipient completes, or after a draft is finalized through one-way issuance (`POST /api/v1/envelopes/{envelopeId}/issue`), background reconciliation builds immutable JSON, Markdown, and PDF artifacts from the pinned document revision and SQL evidence. `GET /api/v1/completion-artifacts` and `/c/{token}` serve recipient completion grants (including optional `cc` recipients on one-way issued envelopes). Completion PDFs are visual evidence, not PAdES-certified signatures.
 
 An enabled instance may explicitly request a PAdES B-B or B-T instance seal for the exact published
 completion PDF. `POST /api/v1/envelopes/{envelopeId}/pdf-seal` requires `Idempotency-Key` and a

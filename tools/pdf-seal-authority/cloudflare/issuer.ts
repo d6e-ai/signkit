@@ -14,8 +14,15 @@ export interface IssuerEnvironment {
 	SEAL_CERTIFICATE_SHA256: string;
 	SEAL_POLICY_ID: string;
 	VALIDATION_POLICY_ID: string;
+	SEAL_ALLOW_ONE_WAY_ISSUANCE?: string;
 	ISSUER_TOKEN: string;
 	ISSUER_PRIVATE_KEY_PKCS8: string;
+}
+
+export function parseAllowOneWayIssuance(value: string | undefined): boolean | null {
+	if (value === undefined || value === 'false') return false;
+	if (value === 'true') return true;
+	return null;
 }
 
 function importIssuerKey(encoded: string): Promise<CryptoKey> {
@@ -31,6 +38,8 @@ export default {
 		const operationId = /^\/pdf-seal-authorizations\/([^/]+)$/.exec(path)?.[1];
 		if (operationId === undefined || !UUID_V7_PATTERN.test(operationId)) return unavailable(404);
 		if (!authenticated(request, env.ISSUER_TOKEN)) return unavailable(401);
+		const allowOneWayIssuance = parseAllowOneWayIssuance(env.SEAL_ALLOW_ONE_WAY_ISSUANCE);
+		if (allowOneWayIssuance === null) return unavailable(503);
 		try {
 			const readTrustedCompletion = createTrustedPdfSealCompletionReader(
 				new D1CompletionArtifactStore(env.EVIDENCE_DB),
@@ -51,7 +60,8 @@ export default {
 					sealPolicyId: env.SEAL_POLICY_ID,
 					validationPolicyId: env.VALIDATION_POLICY_ID,
 					tsaPolicyId: null,
-					tsaTrustBundleSha256: null
+					tsaTrustBundleSha256: null,
+					allowOneWayIssuance
 				},
 				sign: async (message) =>
 					new Uint8Array(

@@ -45,6 +45,12 @@ export const authoringCapabilities = {
 		delivery: 'durable-outbox',
 		idempotency: 'required'
 	},
+	issuing: {
+		endpoint: '/api/v1/envelopes/{envelopeId}/issue',
+		recipients: 'optional-cc-only',
+		concurrency: 'expected-generation',
+		idempotency: 'required'
+	},
 	voiding: {
 		endpoint: '/api/v1/envelopes/{envelopeId}/void',
 		authentication: 'instance-session-or-api-key',

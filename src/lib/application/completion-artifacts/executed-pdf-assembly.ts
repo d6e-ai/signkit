@@ -30,6 +30,7 @@ import type {
 } from '$lib/ports/envelope-sent-document-store';
 import type { ObjectStore } from '$lib/ports/object-store';
 import { verifyCompletionAuditChain } from './audit-event-integrity';
+import { verifyOneWayIssuedAuditHistory } from './one-way-issue-evidence';
 import { verifySigningInstructionEvidence } from './signing-instruction-evidence';
 import {
 	buildExecutedPdf,
@@ -237,17 +238,52 @@ export async function attestExecutedAgreementSources(
 	const sentEvents: readonly CompletionEvidenceAuditEvent[] = input.auditEvents.filter(
 		(event: CompletionEvidenceAuditEvent): boolean => event.eventType === 'envelope.sent'
 	);
-	if (sentEvents.length !== 1) {
+	const issuedEvents: readonly CompletionEvidenceAuditEvent[] = input.auditEvents.filter(
+		(event: CompletionEvidenceAuditEvent): boolean => event.eventType === 'envelope.issued'
+	);
+	if (sentEvents.length + issuedEvents.length !== 1) {
 		throw new ExecutedPdfIntegrityError(
 			'invalid_document',
-			'Executed agreement requires exactly one attested send event'
+			'Executed agreement requires exactly one attested send or issue event'
 		);
 	}
-	const sentEvent: CompletionEvidenceAuditEvent = sentEvents[0];
-	const sentPayload: Record<string, unknown> = requireRecord(
-		payloadsByEventId.get(sentEvent.id),
-		'Attested send payload is missing'
-	);
+	const isIssued: boolean = issuedEvents.length === 1;
+	const sentEvent: CompletionEvidenceAuditEvent = sentEvents[0] ?? issuedEvents[0];
+	const anchor: CompletionEvidenceAuditEvent = input.auditEvents[input.auditEvents.length - 1];
+	let sentPayload: Record<string, unknown>;
+	if (isIssued) {
+		try {
+			const verified = verifyOneWayIssuedAuditHistory({
+				auditEvents: input.auditEvents,
+				payloadsByEventId,
+				sentCommitSha: input.sentCommitSha,
+				fieldGeneration: input.fieldGeneration
+			});
+			sentPayload = verified.issuedPayload;
+		} catch (error: unknown) {
+			if (error instanceof CompletionArtifactIntegrityError) {
+				throw new ExecutedPdfIntegrityError('invalid_document', error.message, { cause: error });
+			}
+			throw error;
+		}
+		if (input.fieldGeometry.length !== 0 || input.fields.length !== 0) {
+			throw new ExecutedPdfIntegrityError(
+				'missing_geometry',
+				'One-way issued agreement cannot contain field placements or signed field values'
+			);
+		}
+	} else {
+		if (anchor.actorType !== 'recipient') {
+			throw new ExecutedPdfIntegrityError(
+				'invalid_document',
+				'Standard signing completion anchor must be a recipient actor'
+			);
+		}
+		sentPayload = requireRecord(
+			payloadsByEventId.get(sentEvent.id),
+			'Attested send payload is missing'
+		);
+	}
 	const sentDocuments: readonly SentAuditDocumentDeclaration[] = parseSentDocuments(
 		sentPayload.documents
 	);
@@ -278,7 +314,9 @@ export async function attestExecutedAgreementSources(
 			index
 		);
 	}
-	attestFieldPlacements(input, payloadsByEventId, sentEvent);
+	if (!isIssued) {
+		attestFieldPlacements(input, payloadsByEventId, sentEvent);
+	}
 	try {
 		await verifySigningInstructionEvidence({
 			auditEvents: input.auditEvents,
