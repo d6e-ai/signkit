@@ -97,6 +97,9 @@ pub enum EnvelopesSubcommand {
     /// Send a ready envelope (requires envelopes:send).
     Send(EnvelopeSendArgs),
 
+    /// Issue a draft envelope one-way without counterparty signers or approvers (requires envelopes:send).
+    Issue(EnvelopeIssueArgs),
+
     /// Void an envelope (requires envelopes:send).
     Void(EnvelopeVoidArgs),
 
@@ -389,6 +392,84 @@ pub struct EnvelopeSendArgs {
     /// Print a canonical JSON request example and exit.
     #[arg(long)]
     pub example: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    about = "Issue a draft envelope one-way without counterparty signers or approvers (requires envelopes:send).",
+    long_about = "Issue a draft envelope one-way without counterparty signers or approvers, \
+        freezing the committed document set directly into a completed envelope with optional CC-only \
+        notification recipients.\n\n\
+        Provide --expected-generation (and optional repeatable --cc flags) directly, or supply a JSON \
+        payload via --file PATH (use '-' for stdin). Supports local input validation via --validate-only \
+        (offline, non-mutating) and schema discovery via --example.",
+    after_help = "CANONICAL JSON EXAMPLE:\n  \
+        {\n    \
+          \"expectedGeneration\": 1,\n    \
+          \"recipients\": [\n      \
+            {\n        \
+              \"email\": \"recipient@example.com\",\n        \
+              \"name\": \"Recipient Name\",\n        \
+              \"role\": \"cc\",\n        \
+              \"locale\": \"ja\"\n      \
+            }\n    \
+          ]\n  \
+        }\n\n\
+        CC FLAG FORMAT:\n  \
+          Repeatable --cc entries accept key=value pairs (comma-separated) or a JSON object:\n    \
+            --cc 'email=recipient@example.com,name=Recipient Name,locale=ja'\n    \
+            --cc '{\"email\":\"recipient@example.com\",\"name\":\"Recipient, Inc.\",\"locale\":\"en\"}'\n  \
+          When omitted, locale defaults to \"en\". Role is always \"cc\".\n\n\
+        EXAMPLES:\n  \
+          signkit envelopes issue --example\n  \
+          signkit envelopes issue --validate-only --file payload.json\n  \
+          signkit envelopes issue --validate-only --expected-generation 1\n  \
+          signkit envelopes issue 0191b26f-4000-7000-8000-000000000001 --expected-generation 1\n  \
+          signkit envelopes issue 0191b26f-4000-7000-8000-000000000001 --expected-generation 1 --cc 'email=recipient@example.com,name=Recipient Name,locale=ja'\n  \
+          signkit envelopes issue 0191b26f-4000-7000-8000-000000000001 --file payload.json"
+)]
+pub struct EnvelopeIssueArgs {
+    /// Canonical RFC 9562 UUIDv7 identifier of the envelope. Optional when using --validate-only or --example.
+    #[arg(value_name = "ENVELOPE_ID")]
+    pub envelope_id: Option<String>,
+
+    /// JSON file or `-` for stdin. Mutually exclusive with --cc. When omitted along with --expected-generation and --cc, reads JSON from stdin.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<String>,
+
+    /// Expected draft Git generation (>= 1). Builds the payload directly when --file is omitted, or overlays `expectedGeneration` onto the JSON body.
+    #[arg(long, value_name = "N")]
+    pub expected_generation: Option<u64>,
+
+    /// Optional CC notification recipient (repeatable, up to 50). Accepts `email=...,name=...[,locale=en|ja]` or a JSON object. Mutually exclusive with --file.
+    #[arg(long = "cc", value_name = "SPEC")]
+    pub cc: Vec<String>,
+
+    /// Idempotency key. An opaque random key is generated when omitted.
+    #[arg(long, value_name = "KEY")]
+    pub idempotency_key: Option<String>,
+
+    /// Safely validate payload locally without issuing a network request.
+    #[arg(long)]
+    pub validate_only: bool,
+
+    /// Print a canonical JSON request example and exit.
+    #[arg(long)]
+    pub example: bool,
+}
+
+impl EnvelopeIssueArgs {
+    /// Returns true when executing this command will read JSON payload bytes from stdin.
+    pub fn reads_stdin(&self) -> bool {
+        if self.example {
+            return false;
+        }
+        match self.file.as_deref() {
+            Some("-") => true,
+            Some(_) => false,
+            None => self.expected_generation.is_none() && self.cc.is_empty(),
+        }
+    }
 }
 
 #[derive(Debug, Args)]

@@ -4,6 +4,7 @@ import { assertEnvelopeMutable, assertMarkdownPath, canTransitionEnvelope } from
 describe('envelope policy', () => {
 	it('allows the happy-path lifecycle', () => {
 		expect(canTransitionEnvelope('draft', 'ready')).toBe(true);
+		expect(canTransitionEnvelope('draft', 'completed')).toBe(true);
 		expect(canTransitionEnvelope('ready', 'sent')).toBe(true);
 		expect(canTransitionEnvelope('sent', 'completed')).toBe(true);
 	});

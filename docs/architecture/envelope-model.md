@@ -14,6 +14,7 @@ Core states are:
 
 ```text
 draft → ready → sent → in_progress → completed
+draft → completed (one-way issue via POST /api/v1/envelopes/{envelopeId}/issue)
                     ├──────────────→ declined
                     ├──────────────→ expired
                     └──────────────→ voided
@@ -106,6 +107,19 @@ latest-ready anchor and the full outbox/capability projection before the state C
 PostgreSQL uses row locks and one transaction. Provider delivery and routing-group release remain
 separate commands. Completion evidence matches the recipient roster to that same latest ready event;
 a send that still names a ready superseded by reopen fails closed.
+
+### One-way issuance (`POST /api/v1/envelopes/{envelopeId}/issue`)
+
+Draft envelopes with at least one committed document and zero placed fields may be issued directly
+from `draft` to `completed` without counterparty signers or approvers (`envelopes:send` scope,
+`Idempotency-Key`, and `expectedGeneration`). Callers may omit `recipients` (or pass `[]`) for zero
+recipient mail delivery, or supply up to 50 `cc` notification recipients (`routingOrder = 1`). The
+command renders and pins the immutable sent document set first, then atomically clears any stale
+pre-reopen draft recipients, stores the optional `cc` roster and document pointers, transitions the
+envelope to `completed`, and appends two hash-chained events (`envelope.issued` followed immediately
+by `envelope.completed`, both stamped with the issuing `user` or `agent` actor). Completion
+artifacts still publish asynchronously (`envelope.completion_artifact_published`), after which
+instance PAdES sealing (`POST /api/v1/envelopes/{envelopeId}/pdf-seal`) may be requested.
 
 ## Invitation delivery
 

@@ -164,6 +164,7 @@ describe('D1EnvelopeReadyStore', () => {
 			command.recipients[0].envelopeId,
 			command.recipients[0].email,
 			command.recipients[0].name,
+			command.recipients[0].name.normalize('NFC').toLowerCase().normalize('NFC'),
 			command.recipients[0].role,
 			command.recipients[0].locale,
 			command.recipients[0].routingOrder,

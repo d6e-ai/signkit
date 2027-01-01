@@ -41,6 +41,19 @@ describe('audit event catalog', () => {
 		expect(isAllowedActorType('envelope.reopened', 'system')).toBe(false);
 	});
 
+	it('exposes one-way envelope issuance with operator actors and allows operator completion anchors', () => {
+		expect(isAuditEventType('envelope.issued')).toBe(true);
+		expect(WEBHOOK_AUDIT_EVENT_TYPES).toContain('envelope.issued');
+		expect(AUDIT_EVENT_CATALOG['envelope.issued']?.actorTypes).toEqual(['user', 'agent']);
+		expect(isAllowedActorType('envelope.issued', 'user')).toBe(true);
+		expect(isAllowedActorType('envelope.issued', 'agent')).toBe(true);
+		expect(isAllowedActorType('envelope.issued', 'recipient')).toBe(false);
+		expect(isAllowedActorType('envelope.completed', 'recipient')).toBe(true);
+		expect(isAllowedActorType('envelope.completed', 'user')).toBe(true);
+		expect(isAllowedActorType('envelope.completed', 'agent')).toBe(true);
+		expect(isAllowedActorType('envelope.completed', 'system')).toBe(false);
+	});
+
 	it('keeps webhook event types in catalog key order without duplicates', () => {
 		expect(WEBHOOK_AUDIT_EVENT_TYPES).toEqual(Object.keys(AUDIT_EVENT_CATALOG));
 		expect(new Set(WEBHOOK_AUDIT_EVENT_TYPES).size).toBe(WEBHOOK_AUDIT_EVENT_TYPES.length);

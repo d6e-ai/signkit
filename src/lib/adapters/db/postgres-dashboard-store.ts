@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 import { toPublicEnvelope } from '$lib/application/envelopes/model';
 import type { Envelope, EnvelopeStatus } from '$lib/domain/envelope';
+import { escapeLikePattern, normalizeSearchText } from '$lib/domain/search-text';
 import {
 	encodeDashboardCursor,
 	type DashboardCursorPosition
@@ -114,13 +115,29 @@ function bucketFilter(
 	}
 }
 
-function queryFilter(sql: Sql, envelopeAlias: string, pattern: string | null): Fragment {
-	if (pattern === null) return sql``;
-	return sql`AND (LOWER(${sql.unsafe(`${envelopeAlias}.title`)}) LIKE LOWER(${pattern}) ESCAPE '\\' OR EXISTS (
-		SELECT 1 FROM recipient r2
-		WHERE r2.envelope_id = ${sql.unsafe(`${envelopeAlias}.id`)}
-			AND (LOWER(r2.name) LIKE LOWER(${pattern}) ESCAPE '\\' OR LOWER(r2.email) LIKE LOWER(${pattern}) ESCAPE '\\')
-	))`;
+interface SearchPatterns {
+	folded: string;
+	raw: string;
+}
+
+function queryFilter(sql: Sql, envelopeAlias: string, patterns: SearchPatterns | null): Fragment {
+	if (patterns === null) return sql``;
+	const titleSearchCol = sql.unsafe(`${envelopeAlias}.title_search`);
+	const titleCol = sql.unsafe(`${envelopeAlias}.title`);
+	const idCol = sql.unsafe(`${envelopeAlias}.id`);
+	return sql`AND (
+		(${titleSearchCol} IS NOT NULL AND ${titleSearchCol} LIKE ${patterns.folded} ESCAPE '\\')
+		OR (${titleSearchCol} IS NULL AND LOWER(${titleCol}) LIKE LOWER(${patterns.raw}) ESCAPE '\\')
+		OR EXISTS (
+			SELECT 1 FROM recipient r2
+			WHERE r2.envelope_id = ${idCol}
+				AND (
+					(r2.name_search IS NOT NULL AND r2.name_search LIKE ${patterns.folded} ESCAPE '\\')
+					OR (r2.name_search IS NULL AND LOWER(r2.name) LIKE LOWER(${patterns.raw}) ESCAPE '\\')
+					OR LOWER(r2.email COLLATE "C") LIKE ${patterns.folded} ESCAPE '\\'
+				)
+		)
+	)`;
 }
 
 /** Decoded keyset position: never a database lookup, so a mutated or deleted anchor cannot shift the page. */
@@ -135,10 +152,6 @@ function cursorFilter(
 	// independently of the connection's TimeZone setting.
 	const boundary: Fragment = sql`${cursor.updatedAt}::text::timestamptz`;
 	return sql`AND (${sql.unsafe(`${envelopeAlias}.updated_at`)} < ${boundary} OR (${sql.unsafe(`${envelopeAlias}.updated_at`)} = ${boundary} AND ${sql.unsafe(`${envelopeAlias}.id`)} < ${cursor.id}))`;
-}
-
-function escapeLike(value: string): string {
-	return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
 function toRecipientSummary(
@@ -206,7 +219,13 @@ export class PostgresDashboardStore implements DashboardStore {
 	constructor(private readonly sql: ReturnType<typeof postgres>) {}
 
 	async readDashboard(actor: DashboardActor, query: DashboardStoreQuery): Promise<DashboardPage> {
-		const pattern: string | null = query.query === null ? null : `%${escapeLike(query.query)}%`;
+		const patterns: SearchPatterns | null =
+			query.query === null
+				? null
+				: {
+						folded: `%${escapeLikePattern(normalizeSearchText(query.query))}%`,
+						raw: `%${escapeLikePattern(query.query)}%`
+					};
 
 		return await this.sql.begin(async (tx): Promise<DashboardPage> => {
 			const txSql: Sql = tx;
@@ -276,7 +295,7 @@ export class PostgresDashboardStore implements DashboardStore {
 					FROM envelope e
 					WHERE 1 = 1
 						${bucketFilter(txSql, 'e', query.view, actor.email)}
-						${queryFilter(txSql, 'e', pattern)}
+						${queryFilter(txSql, 'e', patterns)}
 						${cursorFilter(txSql, 'e', query.cursor)}
 					ORDER BY e.updated_at DESC, e.id DESC
 					LIMIT ${fetchLimit}

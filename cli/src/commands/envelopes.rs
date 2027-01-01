@@ -1,10 +1,10 @@
 use crate::args::{
     EnvelopeCommitArgs, EnvelopeCreateArgs, EnvelopeDocumentOrderArgs, EnvelopeEvidenceArgs,
     EnvelopeExportDocxArgs, EnvelopeFieldsArgs, EnvelopeIdArg, EnvelopeImportDocxArgs,
-    EnvelopeListArgs, EnvelopePdfArgs, EnvelopePdfSealDownloadArgs, EnvelopePdfSealRequestArgs,
-    EnvelopeReadyArgs, EnvelopeRevisionArgs, EnvelopeRevisionDiffArgs, EnvelopeRevisionsArgs,
-    EnvelopeSendArgs, EnvelopeUploadPdfArgs, EnvelopeVoidArgs, EnvelopesSubcommand, EvidenceFormat,
-    RevisionDiffFormatArg,
+    EnvelopeIssueArgs, EnvelopeListArgs, EnvelopePdfArgs, EnvelopePdfSealDownloadArgs,
+    EnvelopePdfSealRequestArgs, EnvelopeReadyArgs, EnvelopeRevisionArgs, EnvelopeRevisionDiffArgs,
+    EnvelopeRevisionsArgs, EnvelopeSendArgs, EnvelopeUploadPdfArgs, EnvelopeVoidArgs,
+    EnvelopesSubcommand, EvidenceFormat, RevisionDiffFormatArg,
 };
 use crate::client::{BinaryGetSpec, SignKitClient};
 use crate::error::CliError;
@@ -17,10 +17,11 @@ use crate::types::{
     is_valid_uuid_v7, ArtifactDownloadReceipt, CompletionArtifactResponse, DeliveryStatusResponse,
     DocumentOrderRequest, DocxExportReceipt, DraftCommitRequest, DraftCommitResponse,
     DraftExactRevision, DraftRevisionHistoryPage, DraftWorkspaceSnapshot, EnvelopeCreateRequest,
-    EnvelopeCreateResponse, EnvelopeGetResponse, EnvelopeListPage, PdfSealRequestResponse,
-    PdfSealStatusResponse, PlaceFieldsRequest, PlaceFieldsResponse, ReadyEnvelopeRequest,
-    ReadyEnvelopeResponse, RequestPdfSealBody, RevisionDiffResponse, SendEnvelopeRequest,
-    SendEnvelopeResponse, VoidEnvelopeRequest, VoidEnvelopeResponse,
+    EnvelopeCreateResponse, EnvelopeGetResponse, EnvelopeListPage, IssueEnvelopeRequest,
+    IssueEnvelopeResponse, PdfSealRequestResponse, PdfSealStatusResponse, PlaceFieldsRequest,
+    PlaceFieldsResponse, ReadyEnvelopeRequest, ReadyEnvelopeResponse, RequestPdfSealBody,
+    RevisionDiffResponse, SendEnvelopeRequest, SendEnvelopeResponse, VoidEnvelopeRequest,
+    VoidEnvelopeResponse,
 };
 
 pub fn is_offline(subcommand: &EnvelopesSubcommand) -> bool {
@@ -29,6 +30,7 @@ pub fn is_offline(subcommand: &EnvelopesSubcommand) -> bool {
         EnvelopesSubcommand::Ready(args) => args.example || args.validate_only,
         EnvelopesSubcommand::Fields(args) => args.example || args.validate_only,
         EnvelopesSubcommand::Send(args) => args.example || args.validate_only,
+        EnvelopesSubcommand::Issue(args) => args.example || args.validate_only,
         EnvelopesSubcommand::Void(args) => args.example || args.validate_only,
         _ => false,
     }
@@ -128,6 +130,27 @@ pub fn execute_offline(
                 return Ok(());
             }
         }
+        EnvelopesSubcommand::Issue(args) => {
+            if args.example {
+                crate::validation::print_example(
+                    crate::validation::EXAMPLE_ISSUE_JSON,
+                    raw,
+                    pretty,
+                )?;
+                return Ok(());
+            }
+            if args.validate_only {
+                let object: serde_json::Map<String, serde_json::Value> =
+                    build_issue_payload_object(args)?;
+                let receipt: crate::types::ValidationReceipt =
+                    crate::validation::validate_issue_payload(
+                        &object,
+                        args.envelope_id.as_deref(),
+                    )?;
+                print_success(&receipt, raw, pretty)?;
+                return Ok(());
+            }
+        }
         EnvelopesSubcommand::Void(args) => {
             if args.example {
                 crate::validation::print_example(
@@ -175,6 +198,7 @@ pub async fn execute(
         EnvelopesSubcommand::Ready(args) => ready_envelope(client, args, raw, pretty).await,
         EnvelopesSubcommand::Fields(args) => place_fields(client, args, raw, pretty).await,
         EnvelopesSubcommand::Send(args) => send_envelope(client, args, raw, pretty).await,
+        EnvelopesSubcommand::Issue(args) => issue_envelope(client, args, raw, pretty).await,
         EnvelopesSubcommand::Void(args) => void_envelope(client, args, raw, pretty).await,
         EnvelopesSubcommand::ImportDocx(args) => import_docx(client, args, raw, pretty).await,
         EnvelopesSubcommand::UploadPdf(args) => upload_pdf(client, args, raw, pretty).await,
@@ -456,6 +480,70 @@ async fn send_envelope(
     let idempotency_key = resolve_idempotency_key(args.idempotency_key.as_deref())?;
     let path = format!("/api/v1/envelopes/{envelope_id}/send");
     let resp: SendEnvelopeResponse = client.post(&path, &request, &idempotency_key, true).await?;
+    print_success(&resp, raw, pretty)?;
+    Ok(())
+}
+
+fn build_issue_payload_object(
+    args: &EnvelopeIssueArgs,
+) -> Result<serde_json::Map<String, serde_json::Value>, CliError> {
+    if args.file.is_some() && !args.cc.is_empty() {
+        return Err(CliError::usage("Use either --file or --cc, not both."));
+    }
+    if let Some(ref file_path) = args.file {
+        let mut object: serde_json::Map<String, serde_json::Value> = read_json_object(file_path)?;
+        overlay_u64(&mut object, "expectedGeneration", args.expected_generation);
+        return Ok(object);
+    }
+    if args.expected_generation.is_some() || !args.cc.is_empty() {
+        let mut object: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+        overlay_u64(&mut object, "expectedGeneration", args.expected_generation);
+        if !args.cc.is_empty() {
+            let mut recipients: Vec<serde_json::Value> = Vec::with_capacity(args.cc.len());
+            for (index, spec) in args.cc.iter().enumerate() {
+                let recipient: serde_json::Value =
+                    crate::validation::parse_cc_recipient_spec(spec, index)?;
+                recipients.push(recipient);
+            }
+            object.insert(
+                "recipients".to_string(),
+                serde_json::Value::Array(recipients),
+            );
+        }
+        return Ok(object);
+    }
+    read_json_object("-")
+}
+
+async fn issue_envelope(
+    client: &SignKitClient,
+    args: EnvelopeIssueArgs,
+    raw: bool,
+    pretty: bool,
+) -> Result<(), CliError> {
+    let envelope_id: &str = match args.envelope_id.as_deref() {
+        Some(id) => id,
+        None => {
+            return Err(CliError::usage(
+                "Envelope ID is required. Specify ENVELOPE_ID as a positional argument.",
+            ));
+        }
+    };
+    validate_envelope_id(envelope_id)?;
+    let object: serde_json::Map<String, serde_json::Value> = build_issue_payload_object(&args)?;
+    let _receipt: crate::types::ValidationReceipt =
+        crate::validation::validate_issue_payload(&object, Some(envelope_id))?;
+    let request: IssueEnvelopeRequest = serde_json::from_value::<IssueEnvelopeRequest>(
+        serde_json::Value::Object(object),
+    )
+    .map_err(|err: serde_json::Error| {
+        CliError::usage(format!(
+            "Issue JSON did not match the required schema: {err}"
+        ))
+    })?;
+    let idempotency_key: String = resolve_idempotency_key(args.idempotency_key.as_deref())?;
+    let path: String = format!("/api/v1/envelopes/{envelope_id}/issue");
+    let resp: IssueEnvelopeResponse = client.post(&path, &request, &idempotency_key, true).await?;
     print_success(&resp, raw, pretty)?;
     Ok(())
 }

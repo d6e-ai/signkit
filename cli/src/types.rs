@@ -152,6 +152,16 @@ pub struct SendingCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuingCapability {
+    pub endpoint: String,
+    pub recipients: String,
+    pub concurrency: String,
+    pub idempotency: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoidingCapability {
     pub endpoint: String,
     pub authentication: String,
@@ -356,6 +366,8 @@ pub struct CapabilitiesResponse {
     pub draft_history: DraftHistoryCapability,
     pub readiness: ReadinessCapability,
     pub sending: SendingCapability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuing: Option<IssuingCapability>,
     pub voiding: VoidingCapability,
     pub delivery: DeliveryCapability,
     #[serde(rename = "recipientAccess")]
@@ -1073,6 +1085,79 @@ pub struct PublishedSentEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendEnvelopeResponse {
     pub sent: PublishedSentEnvelope,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Optional CC recipient entry in `POST /api/v1/envelopes/{envelopeId}/issue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRecipient {
+    pub email: String,
+    pub name: String,
+    pub role: String,
+    pub locale: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Request body for `POST /api/v1/envelopes/{envelopeId}/issue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueEnvelopeRequest {
+    #[serde(rename = "expectedGeneration")]
+    pub expected_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipients: Option<Vec<IssueRecipient>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Operator-safe recipient projection returned in `POST /api/v1/envelopes/{envelopeId}/issue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuedRecipient {
+    pub id: String,
+    #[serde(
+        default,
+        rename = "envelopeId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub envelope_id: Option<String>,
+    pub email: String,
+    pub name: String,
+    pub role: String,
+    pub locale: String,
+    #[serde(rename = "routingOrder")]
+    pub routing_order: u32,
+    pub status: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Issued envelope receipt returned under `issued` by `POST /api/v1/envelopes/{envelopeId}/issue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedIssuedEnvelope {
+    #[serde(rename = "envelopeId")]
+    pub envelope_id: String,
+    pub status: EnvelopeStatus,
+    pub generation: u64,
+    #[serde(rename = "commitSha")]
+    pub commit_sha: String,
+    #[serde(rename = "documentSetHash")]
+    pub document_set_hash: String,
+    pub recipients: Vec<IssuedRecipient>,
+    #[serde(rename = "completedAt")]
+    pub completed_at: String,
+    #[serde(rename = "issueAuditEventId")]
+    pub issue_audit_event_id: String,
+    #[serde(rename = "completedAuditEventId")]
+    pub completed_audit_event_id: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Response payload from `POST /api/v1/envelopes/{envelopeId}/issue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueEnvelopeResponse {
+    pub issued: PublishedIssuedEnvelope,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -2241,5 +2326,63 @@ mod tests {
         let problem_no_type: ProblemDetail = serde_json::from_str(no_type_json).unwrap();
         assert_eq!(problem_no_type.r#type, "about:blank");
         assert_eq!(problem_no_type.detail, "Envelope not found");
+    }
+
+    #[test]
+    fn test_issue_envelope_request_and_response_round_trip() {
+        let request: IssueEnvelopeRequest = IssueEnvelopeRequest {
+            expected_generation: 2,
+            recipients: None,
+            extra: BTreeMap::new(),
+        };
+        let request_json: String = serde_json::to_string(&request).unwrap();
+        assert_eq!(request_json, r#"{"expectedGeneration":2}"#);
+
+        let response_raw: &str = r#"{
+            "issued": {
+                "envelopeId": "0191b26f-4000-7000-8000-000000000001",
+                "status": "completed",
+                "generation": 2,
+                "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "documentSetHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "recipients": [
+                    {
+                        "id": "0191b26f-4000-7000-8000-000000000010",
+                        "envelopeId": "0191b26f-4000-7000-8000-000000000001",
+                        "email": "cc@example.com",
+                        "name": "Copy Recipient",
+                        "role": "cc",
+                        "locale": "ja",
+                        "routingOrder": 1,
+                        "status": "pending",
+                        "futureRecipientField": true
+                    }
+                ],
+                "completedAt": "2026-12-31T10:00:00.000Z",
+                "issueAuditEventId": "0191b26f-4000-7000-8000-000000000020",
+                "completedAuditEventId": "0191b26f-4000-7000-8000-000000000021",
+                "futureIssuedField": "preserved"
+            },
+            "futureEnvelopeField": 7
+        }"#;
+        let parsed: IssueEnvelopeResponse =
+            serde_json::from_str::<IssueEnvelopeResponse>(response_raw).unwrap();
+        assert_eq!(parsed.issued.status, EnvelopeStatus::Completed);
+        assert_eq!(parsed.issued.generation, 2);
+        assert_eq!(parsed.issued.recipients.len(), 1);
+        assert_eq!(parsed.issued.recipients[0].role, "cc");
+        assert_eq!(
+            parsed.issued.extra.get("futureIssuedField"),
+            Some(&serde_json::json!("preserved"))
+        );
+        assert_eq!(
+            parsed.extra.get("futureEnvelopeField"),
+            Some(&serde_json::json!(7))
+        );
+
+        let re_encoded: String = serde_json::to_string(&parsed).unwrap();
+        let reparsed: IssueEnvelopeResponse =
+            serde_json::from_str::<IssueEnvelopeResponse>(&re_encoded).unwrap();
+        assert_eq!(parsed, reparsed);
     }
 }

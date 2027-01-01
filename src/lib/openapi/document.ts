@@ -785,6 +785,70 @@ const SEND_ENVELOPE_REQUEST: Record<string, unknown> = {
 	}
 };
 
+const ISSUE_ENVELOPE_REQUEST: Record<string, unknown> = {
+	type: 'object',
+	required: ['expectedGeneration'],
+	properties: {
+		expectedGeneration: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+		recipients: {
+			type: 'array',
+			minItems: 0,
+			maxItems: 50,
+			description:
+				'Optional CC-only notification recipients. Omit or pass an empty array to issue without recipient mail delivery.',
+			items: {
+				type: 'object',
+				required: ['email', 'name', 'role', 'locale'],
+				properties: {
+					email: RECIPIENT_EMAIL,
+					name: { type: 'string', minLength: 1, maxLength: 200 },
+					role: { type: 'string', enum: ['cc'] },
+					locale: { type: 'string', enum: ['en', 'ja'] }
+				},
+				additionalProperties: false
+			}
+		}
+	},
+	additionalProperties: false
+};
+
+const ISSUE_ENVELOPE_RECEIPT: Record<string, unknown> = {
+	type: 'object',
+	required: ['issued'],
+	properties: {
+		issued: {
+			type: 'object',
+			required: [
+				'envelopeId',
+				'status',
+				'generation',
+				'commitSha',
+				'documentSetHash',
+				'recipients',
+				'completedAt',
+				'issueAuditEventId',
+				'completedAuditEventId'
+			],
+			properties: {
+				envelopeId: UUIDV7,
+				status: { type: 'string', enum: ['completed'] },
+				generation: { type: 'integer', minimum: 1 },
+				commitSha: { type: 'string' },
+				documentSetHash: { type: 'string' },
+				recipients: {
+					type: 'array',
+					items: { $ref: '#/components/schemas/EnvelopeRecipient' }
+				},
+				completedAt: { type: 'string', format: 'date-time' },
+				issueAuditEventId: UUIDV7,
+				completedAuditEventId: UUIDV7
+			},
+			additionalProperties: false
+		}
+	},
+	additionalProperties: false
+};
+
 const SEND_ENVELOPE_RECEIPT: Record<string, unknown> = {
 	type: 'object',
 	required: ['sent'],
@@ -1220,7 +1284,7 @@ const dashboardQueryParam = {
 	required: false,
 	schema: { type: 'string', maxLength: 200 },
 	description:
-		'Bounded literal search over the envelope title and recipient name/email. ASCII case folding and exact Unicode matches are supported; broader Unicode case folding parity is tracked in issue #236. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
+		'Bounded literal substring search over the envelope title and recipient name/email with `%`, `_`, and `\\` escaped. Matching uses portable, locale-neutral Unicode NFC normalization and default lowercasing across D1 and PostgreSQL; diacritics are preserved (not stripped), and locale-specific mappings (such as Turkish I/ı), NFKC width folding, and German ß/ss expansion are not applied. Search text appears in the GET URL and encoded cursor context; the cursor is not an encrypted container.'
 };
 
 const dashboardCursorParam = {
@@ -2265,6 +2329,44 @@ export function openApiDocument(): Record<string, unknown> {
 					})
 				})
 			},
+			'/api/v1/envelopes/{envelopeId}/issue': {
+				post: op({
+					summary: 'Issue a draft envelope one-way without counterparty signers or approvers',
+					description:
+						'Freezes the committed document set directly into a completed envelope (recording `envelope.issued` followed immediately by `envelope.completed`) with zero recipients or optional CC-only notification recipients. Completion artifacts publish asynchronously (`envelope.completion_artifact_published`), after which `POST /api/v1/envelopes/{envelopeId}/pdf-seal` may be requested.',
+					operationId: 'issueEnvelope',
+					tags: ['Envelopes'],
+					parameters: [envelopeIdParam, idempotencyHeader],
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: { $ref: '#/components/schemas/IssueEnvelopeRequest' }
+							}
+						}
+					},
+					responses: {
+						'200': {
+							description: 'Issued or safely replayed',
+							headers: { 'Idempotency-Replayed': idempotencyReplayedHeader },
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/IssueEnvelopeReceipt' }
+								}
+							}
+						},
+						'400': {
+							description:
+								'Validation error or completion budget exceeded (`urn:signkit:problem:send-completion-budget-exceeded`)',
+							content: {
+								'application/problem+json': {
+									schema: { $ref: '#/components/schemas/ProblemDetail' }
+								}
+							}
+						}
+					}
+				})
+			},
 			'/api/v1/envelopes/{envelopeId}/send': {
 				post: op({
 					summary: 'Send a ready envelope',
@@ -3016,6 +3118,17 @@ export function openApiDocument(): Record<string, unknown> {
 					responses: jsonResponse('200', 'Maintenance batch result', { type: 'object' })
 				})
 			},
+			'/api/v1/system/dashboard-search/backfill': {
+				post: op({
+					summary: 'Backfill portable Unicode search keys for pre-migration rows',
+					description:
+						'Bounded, idempotent compare-and-set backfill that populates NULL envelope.title_search and recipient.name_search rows left by pre-migration non-ASCII records. Uses the same delivery-worker bearer authentication as other scheduled maintenance jobs.',
+					operationId: 'backfillDashboardSearchKeys',
+					tags: ['System', 'Dashboard'],
+					security: [{ DeliveryWorkerSecret: [] }],
+					responses: jsonResponse('200', 'Backfill batch result', { type: 'object' })
+				})
+			},
 			'/api/v1/api-keys': {
 				get: op({
 					summary: 'List API keys owned by the caller',
@@ -3573,6 +3686,8 @@ export function openApiDocument(): Record<string, unknown> {
 				PlaceFieldsReceipt: PLACE_FIELDS_RECEIPT,
 				SendEnvelopeRequest: SEND_ENVELOPE_REQUEST,
 				SendEnvelopeReceipt: SEND_ENVELOPE_RECEIPT,
+				IssueEnvelopeRequest: ISSUE_ENVELOPE_REQUEST,
+				IssueEnvelopeReceipt: ISSUE_ENVELOPE_RECEIPT,
 				VoidEnvelopeRequest: VOID_ENVELOPE_REQUEST,
 				VoidEnvelopeReceipt: VOID_ENVELOPE_RECEIPT,
 				DraftRevisionItem: DRAFT_REVISION_ITEM,

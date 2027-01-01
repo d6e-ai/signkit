@@ -4,11 +4,14 @@ The PDF artifact published with the manifest is the executed agreement, not a de
 the immutable sent document set in document order, with every signed value drawn at the geometry
 frozen when the envelope was sent, followed by the completion evidence summary as an appendix.
 
-Base pages are the exact immutable PDF bytes published by the send transaction and served to
-recipients. Completion never re-renders historical Markdown. Before any composition, every
+Base pages are the exact immutable PDF bytes published by the send or one-way issue transaction and
+served to recipients. Completion never re-renders historical Markdown. Before any composition, every
 sent-document pointer is reconciled with the pinned Git document set and the hash-chained
-`envelope.sent` declaration (scope, sent commit, identity, order, kind, title, content-addressed
-key, byte size, SHA-256, and page count), then bounded-read and re-hashed. The complete field
+`envelope.sent` or `envelope.issued` declaration (scope, sent commit, identity, order, kind, title,
+content-addressed key, byte size, SHA-256, and page count), then bounded-read and re-hashed. Standard
+sending flows require a `recipient` actor on `envelope.completed`; one-way issued flows require an
+immediately adjacent `envelope.issued` -> `envelope.completed` pair from the same `user` or `agent`
+actor, zero fields, and no un-reopened `envelope.ready` event. The complete field
 placement projection is likewise required to equal the latest pre-send `envelope.fields_placed`
 payload at the pinned field generation; a changed coordinate, recipient, document, type, required
 flag, missing row, or extra row fails closed. An untouched generation-zero empty field set is valid

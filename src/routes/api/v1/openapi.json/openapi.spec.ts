@@ -37,6 +37,7 @@ describe('GET /api/v1/openapi.json', () => {
 			'/api/v1/envelopes/{envelopeId}/reopen',
 			'/api/v1/envelopes/{envelopeId}/fields',
 			'/api/v1/envelopes/{envelopeId}/send',
+			'/api/v1/envelopes/{envelopeId}/issue',
 			'/api/v1/envelopes/{envelopeId}/void',
 			'/api/v1/envelopes/{envelopeId}/completion-artifact',
 			'/api/v1/envelopes/{envelopeId}/completion-artifact/retry',
@@ -53,6 +54,7 @@ describe('GET /api/v1/openapi.json', () => {
 			'/api/v1/system/webhooks/drain',
 			'/api/v1/system/objects/orphan-sweep',
 			'/api/v1/system/instance-display/maintain',
+			'/api/v1/system/dashboard-search/backfill',
 			'/api/v1/instance/invitations/{invitationId}/accept',
 			'/api/v1/envelopes/{envelopeId}/revisions',
 			'/api/v1/envelopes/{envelopeId}/revisions/diff',
@@ -105,6 +107,10 @@ describe('GET /api/v1/openapi.json', () => {
 		});
 		const send = paths['/api/v1/envelopes/{envelopeId}/send'] as { post: { description: string } };
 		expect(send.post.description).toContain('urn:signkit:problem:send-completion-budget-exceeded');
+		const issue = paths['/api/v1/envelopes/{envelopeId}/issue'] as {
+			post: { description: string; responses: Record<string, unknown> };
+		};
+		expect(issue.post.responses['400']).toBeDefined();
 
 		const serialized = JSON.stringify(document);
 		expect(serialized).not.toContain('repositoryArchiveKey');

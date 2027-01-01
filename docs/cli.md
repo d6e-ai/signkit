@@ -92,6 +92,7 @@ signkit envelopes commit --example
 signkit envelopes ready --example
 signkit envelopes fields --example
 signkit envelopes send --example
+signkit envelopes issue --example
 signkit envelopes void --example
 
 # Offline validation without network credentials
@@ -99,6 +100,8 @@ signkit envelopes commit --validate-only --file commit.json
 signkit envelopes ready --validate-only --file ready.json
 signkit envelopes fields --validate-only --file fields.json
 signkit envelopes send --validate-only --file send.json
+signkit envelopes issue --validate-only --file issue.json
+signkit envelopes issue --validate-only --expected-generation 1
 signkit envelopes void --validate-only --file void.json
 
 # Pipe canonical example directly to offline validator
@@ -185,7 +188,23 @@ signkit envelopes commit --example | signkit envelopes commit --validate-only
 }
 ```
 
-**5. Void (`envelopes void`)**
+**5. Issue (`envelopes issue`)**
+
+```json
+{
+	"expectedGeneration": 1,
+	"recipients": [
+		{
+			"email": "recipient@example.com",
+			"name": "Recipient Name",
+			"role": "cc",
+			"locale": "ja"
+		}
+	]
+}
+```
+
+**6. Void (`envelopes void`)**
 
 ```json
 {
@@ -206,6 +225,9 @@ signkit envelopes export-docx <envelope-id> --output agreement.docx
 signkit envelopes ready <envelope-id> --file ready.json
 signkit envelopes fields <envelope-id> --file fields.json
 signkit envelopes send <envelope-id> --file send.json
+signkit envelopes issue <envelope-id> --expected-generation 1
+signkit envelopes issue <envelope-id> --expected-generation 1 --cc 'email=recipient@example.com,name=Recipient Name,locale=ja'
+signkit envelopes issue <envelope-id> --file issue.json
 signkit envelopes void <envelope-id> --file void.json
 signkit envelopes pdf-seal-request <envelope-id> --profile pades-b-t --idempotency-key <opaque-key>
 ```
@@ -225,6 +247,15 @@ complete retained set: omit an existing document ID to remove it from the draft.
 for an already-published completion PDF. `pdf-seal-status` reports the durable job and validation
 state. `pdf-seal-download` is available only after independent validation and atomic publication; it
 requires a regular output file and never writes agreement bytes to stdout.
+
+`issue` (`POST /api/v1/envelopes/{envelopeId}/issue`, requires `envelopes:send`) freezes a committed
+draft envelope directly into `completed` without counterparty signers or approvers. Pass
+`--expected-generation N` (with optional repeatable `--cc` entries) or supply a JSON body with
+`--file PATH` (`-` for stdin). `--file` and `--cc` are mutually exclusive; when `--file`,
+`--expected-generation`, and `--cc` are all omitted, JSON is read from stdin. Each `--cc` entry
+accepts either `email=...,name=...[,locale=en|ja]` (defaulting `locale` to `en`) or a JSON object
+(`{"email":...,"name":...,"locale":...}`, useful when a name contains commas). Up to 50 unique CC
+recipients are allowed; non-`cc` roles are rejected before any network request.
 
 ## Recipient review and decisions
 

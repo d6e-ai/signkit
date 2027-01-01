@@ -1,4 +1,5 @@
 import postgres from 'postgres';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	PublishSignerChangeCommand,
 	PublishSignerChangeResult,
@@ -79,11 +80,12 @@ export class PostgresRecipientSignerChangeStore implements RecipientSignerChange
 				return { outcome: 'integrity_error' };
 			}
 
+			const newNameSearch: string = normalizeSearchText(command.newName);
 			await transaction`
 				INSERT INTO recipient_signer_change_command (
 					id, envelope_id, recipient_id, actor_type, actor_id, idempotency_key, request_hash,
-					routing_order, sent_commit_sha, previous_name, previous_email, new_name, new_email,
-					previous_capability_hash, new_capability_hash, capability_expires_at,
+					routing_order, sent_commit_sha, previous_name, previous_email, new_name, new_name_search,
+					new_email, previous_capability_hash, new_capability_hash, capability_expires_at,
 					sealed_capability, sealing_key_id, sealed_capability_sha256, outbox_id, updated_at,
 					audit_event_id, audit_sequence, previous_audit_hash, audit_event_hash,
 					audit_payload_json
@@ -91,7 +93,7 @@ export class PostgresRecipientSignerChangeStore implements RecipientSignerChange
 					${command.id}, ${command.envelopeId}, ${command.recipientId}, 'recipient',
 					${command.recipientId}, ${command.idempotencyKey}, ${command.requestFingerprint},
 					${command.routingOrder}, ${command.sentCommitSha}, ${command.previousName},
-					${command.previousEmail}, ${command.newName}, ${command.newEmail},
+					${command.previousEmail}, ${command.newName}, ${newNameSearch}, ${command.newEmail},
 					${command.capabilityHash}, ${command.newCapabilityHash},
 					${command.capabilityExpiresAt}, ${command.sealedCapability},
 					${command.sealingKeyId}, ${command.sealedCapabilitySha256}, ${command.outboxId},
@@ -112,7 +114,7 @@ export class PostgresRecipientSignerChangeStore implements RecipientSignerChange
 				)`;
 			await transaction`
 				UPDATE recipient
-				SET name = ${command.newName}, email = ${command.newEmail},
+				SET name = ${command.newName}, name_search = ${newNameSearch}, email = ${command.newEmail},
 					capability_hash = ${command.newCapabilityHash}, updated_at = ${command.updatedAt}
 				WHERE envelope_id = ${command.envelopeId} AND id = ${command.recipientId}`;
 			await transaction`
