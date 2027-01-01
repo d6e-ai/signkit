@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The envelope list search (`GET /api/v1/dashboard`) ignores upper and lower case in every script, not only ASCII, and finds a name whether its accents or voiced kana are stored composed or decomposed, with the same results on D1 and PostgreSQL. Accents still count: `elodie` does not find `Élodie`. Titles and names saved before the upgrade are found this way once the new scheduled job has processed them ([#366](https://github.com/d6e-ai/signkit/pull/366), [#368](https://github.com/d6e-ai/signkit/pull/368)).
+- On Cloudflare D1, searching envelopes or contacts for a long text, such as 17 or more Japanese characters or 49 or more ASCII characters, failed with an error. Searches up to the 200-character limit now work. PostgreSQL was not affected ([#369](https://github.com/d6e-ai/signkit/pull/369)).
 
 ## [1.3.1] - 2026-12-26
 
