@@ -7,6 +7,7 @@ import { EnvelopeIssueApplication } from '$lib/application/envelopes/issue';
 import type { EnvelopeRequestActor } from '$lib/application/envelopes/model';
 import { hashAuditEventV3 } from '$lib/domain/audit';
 import { PostgresCompletionArtifactStore } from './postgres-completion-artifact-store';
+import { PostgresDashboardStore } from './postgres-dashboard-store';
 import { PostgresEnvelopeApplicationStore } from './postgres-envelope-application-store';
 import { PostgresEnvelopeIssueStore } from './postgres-envelope-issue-store';
 import { PostgresEnvelopeSentDocumentStore } from './postgres-envelope-sent-document-store';
@@ -23,6 +24,7 @@ const ACTOR: EnvelopeRequestActor = {
 const ZERO_ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000501';
 const REOPEN_ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000502';
 const REJECT_ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000503';
+const SEARCH_ENVELOPE_ID: string = '01920000-0000-7000-8000-000000000504';
 const COMMIT_SHA: string = '0123456789abcdef0123456789abcdef01234567';
 const CREATED_AT: string = '2026-12-31T00:00:00.000Z';
 const REVISED_AT: string = '2026-12-31T00:01:00.000Z';
@@ -174,6 +176,7 @@ postgresDescribe('PostgresEnvelopeIssueStore PG18 integration', () => {
 		await seedDraft(sql, ZERO_ENVELOPE_ID, 'PG Zero Certificate');
 		await seedDraft(sql, REOPEN_ENVELOPE_ID, 'PG Reopened Certificate', true);
 		await seedDraft(sql, REJECT_ENVELOPE_ID, 'PG Rejected Certificate');
+		await seedDraft(sql, SEARCH_ENVELOPE_ID, 'PG Searched Certificate');
 	});
 
 	afterAll(async () => {
@@ -259,6 +262,36 @@ postgresDescribe('PostgresEnvelopeIssueStore PG18 integration', () => {
 			routingOrder: 1,
 			status: 'pending'
 		});
+	});
+
+	it('stores the search key of each CC name, so the worklist finds it in another case at once', async () => {
+		const db = sql as ReturnType<typeof postgres>;
+		const app = new EnvelopeIssueApplication(
+			new PostgresEnvelopeIssueStore(db),
+			new FakeSentDocumentPdf()
+		);
+		const issued = await app.issue(ACTOR, SEARCH_ENVELOPE_ID, {
+			idempotencyKey: 'pg-search-key',
+			expectedGeneration: 1,
+			recipients: [
+				{ email: 'cc-1@example.com', name: 'Élodie Moreau', role: 'cc', locale: 'en' },
+				{ email: 'cc-2@example.com', name: 'ガルシア'.normalize('NFD'), role: 'cc', locale: 'ja' }
+			]
+		});
+		expect(issued.outcome).toBe('published');
+
+		const keys = await db<{ name_search: string | null }[]>`
+			SELECT name_search FROM recipient
+			WHERE envelope_id = ${SEARCH_ENVELOPE_ID} ORDER BY email`;
+		expect(keys.map((row) => row.name_search)).toEqual(['élodie moreau', 'ガルシア']);
+		const dashboard = new PostgresDashboardStore(db);
+		for (const query of ['ÉLODIE', 'ガルシア']) {
+			const page = await dashboard.readDashboard(
+				{ email: 'caller@example.com' },
+				{ view: 'all', query, cursor: null, limit: 25 }
+			);
+			expect(page.items.map((item) => item.envelope.id)).toEqual([SEARCH_ENVELOPE_ID]);
+		}
 	});
 
 	it('refuses non-draft envelopes and envelopes with placed fields', async () => {

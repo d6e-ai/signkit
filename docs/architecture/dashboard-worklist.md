@@ -123,7 +123,7 @@ the active one by status alone, only by order.
   - **Storage and synchronization**: derived columns `envelope.title_search`
     and `recipient.name_search` (`COLLATE BINARY` on D1, `COLLATE "C"` on
     PostgreSQL) are populated by every authoring and recipient mutation
-    (`createIdempotently`, `publishReady`, and `publishSignerChange`,
+    (`createIdempotently`, `publishReady`, `publishIssue`, and `publishSignerChange`,
     including D1's `recipient_signer_change_command_publish` trigger via
     `recipient_signer_change_command.new_name_search` and PostgreSQL's
     rolling-deploy safety trigger `recipient_invalidate_stale_name_search`

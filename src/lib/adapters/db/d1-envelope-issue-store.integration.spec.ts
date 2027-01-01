@@ -20,6 +20,7 @@ import { D1CompletionArtifactPdfStore } from './d1-completion-artifact-pdf-store
 import { D1CompletionArtifactStore } from './d1-completion-artifact-store';
 import { D1CompletionDeliveryStore } from './d1-completion-delivery-store';
 import { D1CompletionPdfEvidenceStore } from './d1-completion-pdf-evidence-store';
+import { D1DashboardStore } from './d1-dashboard-store';
 import { D1EnvelopeApplicationStore } from './d1-envelope-application-store';
 import { D1EnvelopeIssueStore } from './d1-envelope-issue-store';
 import { D1EnvelopeSentDocumentStore } from './d1-envelope-sent-document-store';
@@ -210,6 +211,41 @@ describe('D1EnvelopeIssueStore SQLite integration', () => {
 			expect(rows).toEqual([
 				{ email: 'notify@example.com', role: 'cc', routing_order: 1, status: 'pending' }
 			]);
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	it('stores the search key of each CC name, so the worklist finds it in another case at once', async () => {
+		const { database, sqlite } = await fixture();
+		try {
+			const app = new EnvelopeIssueApplication(
+				new D1EnvelopeIssueStore(database),
+				new FakeSentDocumentPdf()
+			);
+			const issued = await app.issue(ACTOR, ENVELOPE_ID, {
+				idempotencyKey: 'issue-search-key',
+				expectedGeneration: 1,
+				recipients: [
+					{ email: 'cc-1@example.com', name: 'Élodie Moreau', role: 'cc', locale: 'en' },
+					{ email: 'cc-2@example.com', name: 'ガルシア'.normalize('NFD'), role: 'cc', locale: 'ja' }
+				]
+			});
+			expect(issued.outcome).toBe('published');
+
+			expect(
+				sqlite
+					.prepare(`SELECT name_search FROM recipient WHERE envelope_id = ? ORDER BY email`)
+					.all(ENVELOPE_ID)
+			).toEqual([{ name_search: 'élodie moreau' }, { name_search: 'ガルシア' }]);
+			const dashboard = new D1DashboardStore(database);
+			for (const query of ['ÉLODIE', 'ガルシア']) {
+				const page = await dashboard.readDashboard(
+					{ email: 'caller@example.com' },
+					{ view: 'all', query, cursor: null, limit: 25 }
+				);
+				expect(page.items.map((item) => item.envelope.id)).toEqual([ENVELOPE_ID]);
+			}
 		} finally {
 			sqlite.close();
 		}

@@ -1,6 +1,7 @@
 import { sentAuditDocuments } from '$lib/application/documents/sent-document-pdf';
 import { parseStoredIssueRecipients, validStoredIssueReceipt } from '$lib/domain/commands/issue';
 import type { Envelope, Recipient } from '$lib/domain/envelope';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	EnvelopeIssueStore,
 	IssueAuditHead,
@@ -156,15 +157,16 @@ export class D1EnvelopeIssueStore implements EnvelopeIssueStore {
 				this.#database
 					.prepare(
 						`INSERT INTO recipient (
-							id, envelope_id, email, name, role, locale, routing_order, status,
+							id, envelope_id, email, name, name_search, role, locale, routing_order, status,
 							created_at, updated_at, signature_display_name, signer_change_allowed
-						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`
+						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`
 					)
 					.bind(
 						recipient.id,
 						command.envelopeId,
 						recipient.email,
 						recipient.name,
+						normalizeSearchText(recipient.name),
 						recipient.role,
 						recipient.locale,
 						recipient.routingOrder,
