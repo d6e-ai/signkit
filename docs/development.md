@@ -130,8 +130,11 @@ against both splitter behaviors.
 Keep D1 LIKE/GLOB patterns short: use bounded prefix or negated-character patterns, with shape
 checked by `length` and `substr`. Local `node:sqlite` limits do not establish D1 compatibility.
 Validate canonical UTC millisecond timestamps with `strftime('%Y-%m-%dT%H:%M:%fZ', col) IS col`;
-`IS` rejects an invalid parse that `=` could accept as NULL. `d1-glob-pattern-complexity.spec.ts`
-enforces the pattern budget and accepted/rejected timestamp shapes.
+`IS` rejects an invalid parse that `=` could accept as NULL.
+
+D1 rejects a LIKE or GLOB pattern longer than 50 bytes, so never build one from user input. Search for
+a substring with `instr(column, ?) > 0`, which has no such limit and no wildcards to escape.
+`d1-search-length.workerd.spec.ts` runs these searches in D1's own runtime.
 
 A new SignKit-owned identifier column needs the UUIDv7 check in both dialects (PostgreSQL regex, D1
 `length`/`substr`/`NOT GLOB`) and a case in each parity suite:

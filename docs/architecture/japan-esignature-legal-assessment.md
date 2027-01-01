@@ -72,6 +72,23 @@ the deployment's external legal review dossier before making service-level legal
 | **Provider-key PAdES signature** (`#284` + `#285` instruction-authorized gate)     | Partially shipped (explicit request, `pades-b-b` in bundled gateway; `#286`/`#287`/`#288` and live `pades-b-t` open) | Service operator / provider certificate (never the recipient's certificate) | **Candidate for legal review / Grey Zone inquiry** in a hosted deployment with independent provider custody: binds each signer's versioned `#284` instruction to the exact sent PDFs and enforces cryptographic modification detection via PAdES (`/ETSI.CAdES.detached`). Open gaps for review: manual operator trigger delay (`#286`), B-B lacks RFC 3161 trusted timestamp in the bundled gateway, and private CA vs. public/accredited CA policy. | **Not claimed in current release**: lacks configurable signing-time re-authentication (`#287`), independent external evidence retention (`#288`), and live B-T/LTV timestamping. Requires counsel review after `#286`–`#288` ship. |
 | **Signer-held certificate signature** (`#289`)                                     | Not shipped                                                                                                          | Contracting party's own certificate                                         | **Not supported**. Must not be advertised or implied.                                                                                                                                                                                                                                                                                                                                                                                                 | **Not supported**. Must not be advertised or implied.                                                                                                                                                                              |
 
+### One-way issued envelopes
+
+`POST /api/v1/envelopes/{envelopeId}/issue` completes a draft that has no signer, approver, or field
+([one-way issuance](envelope-model.md#one-way-issuance-post-apiv1envelopesenvelopeidissue)). Its
+audit chain records `envelope.issued` followed immediately by `envelope.completed`, both for the
+issuing `user` or `agent`. It contains no `recipient.signed` event and no `#284` instruction, and
+the optional `cc` recipients only receive the completed document. The record therefore shows who
+issued which documents and when; it does not show that any recipient reviewed, signed, or agreed to
+them.
+
+The signing authority refuses to seal such an envelope by default. An authority deployed with
+`SEAL_ALLOW_ONE_WAY_ISSUANCE` set to `"true"` authorizes it after verifying the same audit chain and
+artifacts, and binds the grant's `sentEventHash` to the `envelope.issued` event
+([provider and deployment boundary](pdf-sealing.md#provider-and-deployment-boundary)). The seal then
+rests on the issuing operator's request, not on a signer's instruction. Statements elsewhere in this
+document about signer instructions apply to envelopes with signers.
+
 ## Article 2(1) mapping (attribution and modification detection)
 
 Article 2(1) of Japan's Electronic Signatures Act defines an electronic signature as a measure
@@ -118,7 +135,8 @@ For envelopes sent under the current protocol (`signingInstructionVersion: 1`):
      SHA-256 audit chain from sequence 1 through `envelope.completed`, verifies every named signer's
      `#284` instruction against `envelope.sent` and `documentSetHash`, re-hashes every stored field
      value, verifies `artifactKind === 'executed-agreement-v1'` and `pdfSha256 === sourceSha256`,
-     and rejects versionless sends, approval-only completions, and evidence-summary PDFs.
+     and rejects versionless sends, approval-only completions, evidence-summary PDFs, and, unless
+     the authority opts in, [one-way issued envelopes](#one-way-issued-envelopes).
    - Only when every check passes does the issuer sign a 5-minute ES256 JWS grant bound to
      `issuer`, `audience`, `envelopeId`, `operationId`, `sourceSha256`, `sourceByteSize`,
      `evidenceSha256`, `sentEventHash`, `requestedProfile`, `signerCertificateSha256`,
@@ -135,8 +153,9 @@ For envelopes sent under the current protocol (`signingInstructionVersion: 1`):
 - **Operator-triggered scheduling (`#286` open)**: currently an operator or API client with
   `envelopes:send` must explicitly call `POST /api/v1/envelopes/{envelopeId}/pdf-seal` after
   completion. Although the operator cannot alter the document, fields, or signing instructions—and
-  the key gate rejects any uninstructed or modified PDF—there is an operational interval between
-  recipient consent and seal creation until `#286` automates post-consent sealing.
+  the key gate rejects any modified PDF and any PDF a named signer did not instruct—there is an
+  operational interval between recipient consent and seal creation until `#286` automates
+  post-consent sealing.
 - **Recipient authentication and bearer CLI scope (`#287` open)**: the signing instruction is
   authenticated by possession of the emailed capability token (either via browser session cookie or
   directly via `Authorization: Bearer skr1_...` on `/api/v1/recipient/**`), not by MFA or
@@ -209,7 +228,9 @@ inquiry regarding Article 2(1), the factual submission should specify:
 4. **Controls preventing provider-initiated signing**: the key gateway rejects any request lacking a
    valid ES256 grant from the isolated issuer; the issuer rejects any envelope missing verified
    `#284` instructions from every named signer or failing full audit-chain re-derivation; the
-   provider replay ledger blocks duplicate or altered re-use per envelope.
+   provider replay ledger blocks duplicate or altered re-use per envelope. State whether the
+   authority sets `SEAL_ALLOW_ONE_WAY_ISSUANCE`: with `"true"` it also seals
+   [one-way issued envelopes](#one-way-issued-envelopes), which have no signer to instruct it.
 5. **Exportable verification package**: executed agreement PDF (`GET .../pdf`), sealed PAdES PDF
    (`GET .../pdf-seal/pdf`), canonical JSON/Markdown completion manifest (`GET .../evidence`),
    public signer certificate chain, and independent validator result digests.
@@ -275,7 +296,8 @@ satisfies Article 3 presumption.**
 
 ### 3. Evidence of identity and actual signing intent
 
-SignKit produces the following structured records for each completed envelope:
+SignKit produces the following structured records for each completed envelope. The first two exist
+only for envelopes with signers; a [one-way issued envelope](#one-way-issued-envelopes) has neither.
 
 - **Pre-sign document review**: `recipient.viewed` records first view (and when `allowSignerChange`
   is enabled, only after the signer explicitly chooses to sign rather than hand off).
@@ -285,8 +307,10 @@ SignKit produces the following structured records for each completed envelope:
   `initials`, `text`, `date` — including automatic signing dates configured with
   `dateMode: "signed_at"` and a frozen IANA `dateTimeZone` — and `checkbox`).
 - **Canonical manifest and executed PDF**: `signkit-completion-manifest-v1` (JSON and Markdown) and
-  `executed-agreement-v1` PDF appendix export the verified audit proof, document digests, recipient
-  decision event IDs/timestamps, field value digests, and `#284` signing instruction evidence.
+  the `executed-agreement-v1` PDF appendix export the verified audit proof, document digests,
+  recipient decision event IDs/timestamps, and field value digests. Only the manifest also carries
+  the `#284` signing instruction evidence; the PDF appendix does not print it, so keep the manifest
+  with the PDF when that evidence is needed.
 - **Privacy boundary of manifests and audit logs**: by design, SignKit excludes recipient names,
   email addresses, raw field values, IP addresses, and capability tokens from `audit_event` payloads
   and `signkit-completion-manifest-v1`. Linking `recipientId` to the human email/name relies on the
@@ -360,6 +384,9 @@ wording matrix:
 | Legacy instance seals              | "Historical instance-sealed PDF (read-only)" / "過去のインスタンス署名付きPDF (閲覧・ダウンロードのみ)"                                                                            | "Provider-key user signature", "Article 2(1) witness signature" / "立会人型電子署名"                                                                                                                 |
 | Provider-key PAdES (`#284`/`#285`) | "Independently validated PAdES B-B instance/provider-key signature authorized by verified signer instructions" / "検証済み署名指示に基づく独立検証済みPAdES B-Bプロバイダー鍵署名" | "PDF certification signature", "DocMDP", "qualified electronic signature", "Article 3 presumed", "B-LT / B-LTA", "timestamped (when B-B only)" / "認定電子署名", "電子署名法第3条の推定", "長期署名" |
 | Signer-held certificates           | "Not supported in this release (tracked in #289)" / "現行リリースでは未対応 (#289)"                                                                                                | Any claim or implication that recipients sign with their own X.509, JPKI, or accredited CA certificates                                                                                              |
+
+The provider-key PAdES wording applies only to envelopes with signers. Do not use it for a sealed
+[one-way issued envelope](#one-way-issued-envelopes): no signer instructed that seal.
 
 ## Evidence samples from tested configurations
 
@@ -562,9 +589,10 @@ verification across ephemeral test certificates (`SignKit CI TEST ONLY`).
 2. **Instruction-authorized provider-key PAdES B-B**: when deployed under the hosted/managed
    trust boundary with `aws-kms` or `pkcs11-hsm` (or `vercel-kms` for internal self-hosted use
    only), SignKit restricts provider-key signing to envelopes with independently verified `#284`
-   signer instructions, enforces one-use-per-envelope admission on a standalone replay ledger,
-   independently validates all 12 PAdES B-B structural and cryptographic checks offline, and
-   re-verifies bytes on every download.
+   signer instructions (and, only where the authority opts in,
+   [one-way issued envelopes](#one-way-issued-envelopes)), enforces one-use-per-envelope admission
+   on a standalone replay ledger, independently validates all 12 PAdES B-B structural and
+   cryptographic checks offline, and re-verifies bytes on every download.
 3. **Clear non-claims**: SignKit does not currently claim Article 3 presumption, automatic
    post-consent sealing (`#286`), signing-time MFA/re-authentication (`#287`), external evidence
    checkpoints (`#288`), live `pades-b-t` in the bundled gateway, B-LT/B-LTA long-term validation,

@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Documents that nobody has to sign, such as certificates, receipts, and notices, can be completed without a signer: `POST /api/v1/envelopes/{envelopeId}/issue` (scope `envelopes:send`) issues a draft that has no fields and sends the completed document to up to 50 optional `cc` recipients. A signing authority refuses to seal such an envelope unless it is deployed with `SEAL_ALLOW_ONE_WAY_ISSUANCE` set to `"true"`. See [one-way issuance](docs/architecture/envelope-model.md#one-way-issuance-post-apiv1envelopesenvelopeidissue) ([#364](https://github.com/d6e-ai/signkit/pull/364)).
+- `signkit envelopes issue` issues an envelope this way from the CLI. See [CLI](docs/cli.md) ([#365](https://github.com/d6e-ai/signkit/pull/365)).
+- A [technical and legal review record](docs/architecture/japan-esignature-legal-assessment.md) maps each signing configuration to Articles 2 and 3 of Japan's Electronic Signatures Act and lists the open questions for counsel. It claims no legal effect ([#367](https://github.com/d6e-ai/signkit/pull/367), [#368](https://github.com/d6e-ai/signkit/pull/368)).
+
+### Changed
+
+- This release has migrations: `0065_dashboard_search_keys.sql` and `0065_envelope_issue.sql` on D1, `0061_dashboard_search_keys.sql` and `0061_envelope_issue.sql` on PostgreSQL. Apply them before the new version serves traffic ([#364](https://github.com/d6e-ai/signkit/pull/364), [#366](https://github.com/d6e-ai/signkit/pull/366)).
+- A new scheduled job, `POST /api/v1/system/dashboard-search/backfill`, prepares existing titles and recipient names with non-ASCII characters for the search described below. Cloudflare Workers runs it with the other scheduled jobs; on other hosts, add it to your scheduler as in [deployment](docs/deployment.md) ([#366](https://github.com/d6e-ai/signkit/pull/366)).
+- Do not go back to 1.3.1 while an envelope issued without a signer is still waiting for its completed document. 1.3.1 marks that document as failed, and it cannot be retried after upgrading again ([#364](https://github.com/d6e-ai/signkit/pull/364)).
+
+### Fixed
+
+- The envelope list search (`GET /api/v1/dashboard`) ignores upper and lower case in every script, not only ASCII, and finds a name whether its accents or voiced kana are stored composed or decomposed, with the same results on D1 and PostgreSQL. Accents still count: `elodie` does not find `Élodie`. Titles and names saved before the upgrade are found this way once the new scheduled job has processed them ([#366](https://github.com/d6e-ai/signkit/pull/366), [#368](https://github.com/d6e-ai/signkit/pull/368)).
+- On Cloudflare D1, searching envelopes or contacts for a long text, such as 17 or more Japanese characters or 49 or more ASCII characters, failed with an error. Searches up to the 200-character limit now work. PostgreSQL was not affected ([#369](https://github.com/d6e-ai/signkit/pull/369)).
+
 ### Security
 
 - create-signkit extracts release bundles with tar 8.2.3 instead of 7.5.x, which fixes the published node-tar advisories. Extraction is also stricter: it still checks every member before it writes any file, and now also refuses input that is not gzip, a decompressed stream larger than the extraction caps allow, member types that tar skips, and any member described by a PAX or GNU long-name header. The docs already excluded those headers, but tar 7 applied them to the next member without reporting them, so they were not refused. Published SignKit bundles contain none of these and extract as before. This takes effect when create-signkit is next published. See [create-signkit](docs/architecture/create-signkit.md) ([#337](https://github.com/d6e-ai/signkit/pull/337)).
