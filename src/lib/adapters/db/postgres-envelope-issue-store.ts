@@ -2,6 +2,7 @@ import postgres from 'postgres';
 import { sentAuditDocuments } from '$lib/application/documents/sent-document-pdf';
 import { parseStoredIssueRecipients, validStoredIssueReceipt } from '$lib/domain/commands/issue';
 import type { Envelope, Recipient } from '$lib/domain/envelope';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	EnvelopeIssueStore,
 	IssueAuditHead,
@@ -187,11 +188,11 @@ export class PostgresEnvelopeIssueStore implements EnvelopeIssueStore {
 				for (const recipient of command.recipients) {
 					await transaction`
 						INSERT INTO recipient (
-							id, envelope_id, email, name, role, locale, routing_order, status,
+							id, envelope_id, email, name, name_search, role, locale, routing_order, status,
 							created_at, updated_at, signature_display_name, signer_change_allowed
 						) VALUES (
 							${recipient.id}, ${command.envelopeId}, ${recipient.email}, ${recipient.name},
-							${recipient.role}, ${recipient.locale}, ${recipient.routingOrder}, ${recipient.status},
+							${normalizeSearchText(recipient.name)}, ${recipient.role}, ${recipient.locale}, ${recipient.routingOrder}, ${recipient.status},
 							${command.issuedAt}, ${command.issuedAt}, NULL, FALSE
 						)`;
 				}
