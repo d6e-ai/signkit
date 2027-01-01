@@ -8,7 +8,8 @@ retryable webhooks
 The first-party UI calls the versioned application API. Some surfaces are explicitly session-only;
 discover supported authority through capabilities and OpenAPI rather than assuming an API key can
 call every UI endpoint. Core commands are create envelope, add documents, commit draft, add
-recipients, place fields, send, sign/approve/decline, read status, and export evidence.
+recipients, place fields, send, issue (one-way without counterparty signers or approvers),
+sign/approve/decline, read status, and export evidence.
 
 Every mutation requires:
 
@@ -27,9 +28,10 @@ session-only for active instance owners and administrators; API keys are refused
 cover `timestamp.body` as `v1=<hex>`. The OpenAPI document enumerates the live `/api/v1` handlers,
 including capability reissue aliases, operator evidence/PDF aliases, signature-asset upload, and
 public `?format=pdf`. Stable events include `envelope.created`, `draft.revision_created`,
-`envelope.ready`, `envelope.fields_placed`, `envelope.sent`, `recipient.viewed`, `recipient.signed`,
-`recipient.declined`, `recipient.approved`, `recipient.capability_reissued`, `recipient.signer_changed`, `envelope.completed`,
-`envelope.completion_artifact_published`, `envelope.voided`, and `envelope.expired`.
+`envelope.ready`, `envelope.fields_placed`, `envelope.sent`, `envelope.issued`, `recipient.viewed`,
+`recipient.signed`, `recipient.declined`, `recipient.approved`, `recipient.capability_reissued`,
+`recipient.signer_changed`, `envelope.completed`, `envelope.completion_artifact_published`,
+`envelope.voided`, and `envelope.expired`.
 
 ## Rust CLI architecture (`signkit`)
 
@@ -39,7 +41,8 @@ are:
 - **Truthful scope exposure:** System capabilities, JSON envelope inspection (`list`, `get`,
   `draft`, `deliveries`, `completion-artifact`, `pdf-seal-status`), immutable evidence/PDF download
   (`evidence`, `pdf`, `pdf-seal-download`), explicit instance-seal requests (`pdf-seal-request`),
-  API-key authoring/send mutations, ordered PDF upload/document removal, bounded DOCX import/export,
+  API-key authoring/send/one-way issue mutations (`create`, `commit`, `ready`, `fields`, `send`,
+  `issue`, `void`), ordered PDF upload/document removal, bounded DOCX import/export,
   and separate recipient-capability review/viewed/sign/approve/decline commands. API-key, instance,
   webhook, and reissue management remain unexposed in the CLI.
 - **Single-instance authority:** Envelope commands target the configured SignKit instance. API-key
