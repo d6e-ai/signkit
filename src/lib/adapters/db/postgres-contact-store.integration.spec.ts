@@ -75,6 +75,38 @@ postgresDescribe('PostgresContactStore', () => {
 		expect(searched.outcome === 'listed' ? searched.page.items : []).toHaveLength(1);
 	});
 
+	it('searches by a long non-ASCII name and a long email', async () => {
+		if (sql === null) throw new Error('PostgreSQL unavailable');
+		const ids: string[] = [ID1, ID2];
+		const application = new ContactApplication(
+			new PostgresContactStore(sql),
+			(): Date => new Date('2026-09-17T00:00:00.000Z'),
+			(): string => ids.shift() ?? ID2
+		);
+		const phrase: string = '業務委託基本契約書および秘密保持に関する覚書';
+		for (const suffix of ['1', '2']) {
+			await application.create(
+				{ id: OWNER },
+				{
+					idempotencyKey: `long-search-${suffix}`,
+					name: `${phrase}_${suffix}`,
+					email: `a-very-long-mailbox-name-for-contracts-${suffix}@legal.example.com`,
+					locale: 'ja'
+				}
+			);
+		}
+		const search = async (query: string): Promise<string[]> => {
+			const result = await application.list({ id: OWNER }, { cursor: null, limit: 25, query });
+			if (result.outcome !== 'listed') throw new Error(result.outcome);
+			return result.page.items.map((contact): string => contact.id);
+		};
+
+		expect(await search(phrase)).toEqual([ID1, ID2]);
+		expect(await search(`${phrase}_2`)).toEqual([ID2]);
+		expect(await search(`${phrase}%2`)).toEqual([]);
+		expect(await search('Long-Mailbox-Name-For-Contracts-1@LEGAL.example.com')).toEqual([ID1]);
+	});
+
 	it('matches D1 normalization, isolation, replay, stale update, hard delete, and receipt privacy', async () => {
 		if (sql === null) throw new Error('PostgreSQL unavailable');
 		const ids: string[] = [ID1, ID2];

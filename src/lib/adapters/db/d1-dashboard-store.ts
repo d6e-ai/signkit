@@ -1,7 +1,7 @@
 import { d1EnvelopeFromRow, type D1EnvelopeRow } from './d1-envelope-store';
 import { toPublicEnvelope } from '$lib/application/envelopes/model';
 import { encodeDashboardCursor } from '$lib/application/dashboard/cursor';
-import { escapeLikePattern, normalizeSearchText } from '$lib/domain/search-text';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	DashboardCounts,
 	DashboardItem,
@@ -105,29 +105,24 @@ function bucketClause(
 	}
 }
 
-interface SearchPatterns {
-	folded: string;
-	raw: string;
-}
-
-function queryClause(
-	envelopeAlias: string,
-	params: Params,
-	patterns: SearchPatterns | null
-): string | null {
-	if (patterns === null) return null;
-	const foldedPlaceholder: string = params.add(patterns.folded);
-	const rawPlaceholder: string = params.add(patterns.raw);
+/**
+ * Literal substring search. It uses `instr`, not `LIKE`, because D1 rejects a
+ * `LIKE` pattern longer than 50 bytes, which 17 Japanese characters exceed.
+ */
+function queryClause(envelopeAlias: string, params: Params, text: string | null): string | null {
+	if (text === null) return null;
+	const foldedPlaceholder: string = params.add(normalizeSearchText(text));
+	const rawPlaceholder: string = params.add(text);
 	return `(
-		(${envelopeAlias}.title_search IS NOT NULL AND ${envelopeAlias}.title_search LIKE ${foldedPlaceholder} ESCAPE '\\')
-		OR (${envelopeAlias}.title_search IS NULL AND LOWER(${envelopeAlias}.title) LIKE LOWER(${rawPlaceholder}) ESCAPE '\\')
+		(${envelopeAlias}.title_search IS NOT NULL AND instr(${envelopeAlias}.title_search, ${foldedPlaceholder}) > 0)
+		OR (${envelopeAlias}.title_search IS NULL AND instr(LOWER(${envelopeAlias}.title), LOWER(${rawPlaceholder})) > 0)
 		OR EXISTS (
 			SELECT 1 FROM recipient r2
 			WHERE r2.envelope_id = ${envelopeAlias}.id
 				AND (
-					(r2.name_search IS NOT NULL AND r2.name_search LIKE ${foldedPlaceholder} ESCAPE '\\')
-					OR (r2.name_search IS NULL AND LOWER(r2.name) LIKE LOWER(${rawPlaceholder}) ESCAPE '\\')
-					OR LOWER(r2.email) LIKE ${foldedPlaceholder} ESCAPE '\\'
+					(r2.name_search IS NOT NULL AND instr(r2.name_search, ${foldedPlaceholder}) > 0)
+					OR (r2.name_search IS NULL AND instr(LOWER(r2.name), LOWER(${rawPlaceholder})) > 0)
+					OR instr(LOWER(r2.email), ${foldedPlaceholder}) > 0
 				)
 		)
 	)`;
@@ -187,14 +182,6 @@ export class D1DashboardStore implements DashboardStore {
 	constructor(private readonly database: D1Database) {}
 
 	async readDashboard(actor: DashboardActor, query: DashboardStoreQuery): Promise<DashboardPage> {
-		const patterns: SearchPatterns | null =
-			query.query === null
-				? null
-				: {
-						folded: `%${escapeLikePattern(normalizeSearchText(query.query))}%`,
-						raw: `%${escapeLikePattern(query.query)}%`
-					};
-
 		// Whole-instance badge counts are an intentionally independent
 		// aggregate: they must reflect every envelope regardless of the
 		// current page, search text, or cursor, so this statement always
@@ -231,7 +218,7 @@ export class D1DashboardStore implements DashboardStore {
 		const rowsParams: Params = new Params();
 		const pageClauses: string[] = [
 			bucketClause('e', query.view, rowsParams, actor.email),
-			queryClause('e', rowsParams, patterns),
+			queryClause('e', rowsParams, query.query),
 			cursorClause('e', rowsParams, query.cursor)
 		].filter((clause): clause is string => clause !== null);
 		const pageWhereSql: string =

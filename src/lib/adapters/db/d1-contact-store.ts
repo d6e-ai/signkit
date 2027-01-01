@@ -97,9 +97,10 @@ export class D1ContactStore implements ContactStore {
 		const member = this.database
 			.prepare('SELECT status FROM instance_member WHERE user_id = ? LIMIT 1')
 			.bind(actor.id);
-		const pattern: string | null = query.query === null ? null : `%${escapeLike(query.query)}%`;
+		const text: string | null = query.query;
+		// `instr`, not `LIKE`: D1 rejects a `LIKE` pattern longer than 50 bytes.
 		const filter: string =
-			pattern === null ? '' : ` AND (name_search LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\')`;
+			text === null ? '' : ' AND (instr(name_search, ?) > 0 OR instr(email, ?) > 0)';
 		const fetchLimit: number = query.limit + 1;
 		let page: D1PreparedStatement;
 		if (query.cursor === null) {
@@ -111,13 +112,11 @@ export class D1ContactStore implements ContactStore {
 					 ORDER BY name_search COLLATE BINARY, email COLLATE BINARY, id COLLATE BINARY LIMIT ?`
 				)
 				.bind(
-					...(pattern === null
+					...(text === null
 						? [actor.id, actor.id, fetchLimit]
-						: [actor.id, pattern, pattern, actor.id, fetchLimit])
+						: [actor.id, text, text, actor.id, fetchLimit])
 				);
 		} else {
-			const cursorFilter: string =
-				pattern === null ? '' : ` AND (name_search LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\')`;
 			page = this.database
 				.prepare(
 					`SELECT ${COLUMNS} FROM contact
@@ -125,24 +124,14 @@ export class D1ContactStore implements ContactStore {
 					   AND EXISTS (SELECT 1 FROM instance_member WHERE user_id = ? AND status = 'active')
 					   AND (name_search COLLATE BINARY, email COLLATE BINARY, id COLLATE BINARY) > (
 						 SELECT name_search COLLATE BINARY, email COLLATE BINARY, id COLLATE BINARY FROM contact
-						 WHERE owner_user_id = ? AND id = ?${cursorFilter} LIMIT 1
+						 WHERE owner_user_id = ? AND id = ?${filter} LIMIT 1
 					   )
 					 ORDER BY name_search COLLATE BINARY, email COLLATE BINARY, id COLLATE BINARY LIMIT ?`
 				)
 				.bind(
-					...(pattern === null
+					...(text === null
 						? [actor.id, actor.id, actor.id, query.cursor, fetchLimit]
-						: [
-								actor.id,
-								pattern,
-								pattern,
-								actor.id,
-								actor.id,
-								query.cursor,
-								pattern,
-								pattern,
-								fetchLimit
-							])
+						: [actor.id, text, text, actor.id, actor.id, query.cursor, text, text, fetchLimit])
 				);
 		}
 		const results = await this.database.batch<MemberRow | ContactRow>([member, page]);
@@ -434,10 +423,6 @@ function metadata(
 		createdAt: command.occurredAt,
 		updatedAt
 	};
-}
-
-function escapeLike(value: string): string {
-	return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
 function changes(result: D1Result): number {

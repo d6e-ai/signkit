@@ -7,7 +7,11 @@ import { normalizeSearchText } from '$lib/domain/search-text';
 import { decodeDashboardCursor } from '$lib/application/dashboard/cursor';
 import { EnvelopeApplication } from '$lib/application/envelopes/service';
 import { EnvelopeReadyApplication } from '$lib/application/envelopes/ready';
-import type { DashboardActor, DashboardStoreQuery } from '$lib/ports/dashboard-store';
+import {
+	MAX_DASHBOARD_QUERY_LENGTH,
+	type DashboardActor,
+	type DashboardStoreQuery
+} from '$lib/ports/dashboard-store';
 import { backfillPostgresDashboardSearchKeys } from './postgres-dashboard-search-backfill';
 import { PostgresDashboardStore } from './postgres-dashboard-store';
 import { PostgresEnvelopeApplicationStore } from './postgres-envelope-application-store';
@@ -151,6 +155,25 @@ liveDescribe('PostgresDashboardStore integration', () => {
 			const page = await store.readDashboard(CALLER, query({ query: text }));
 			expect(page.items.map((item) => item.envelope.id)).toEqual([target]);
 		}
+	});
+
+	it('searches by as many non-ASCII characters as the worklist accepts', async () => {
+		const phrase: string = '業務委託基本契約書および秘密保持に関する覚書';
+		const title: string = phrase.repeat(10).slice(0, MAX_DASHBOARD_QUERY_LENGTH);
+		const name: string = `株式会社${phrase}_100%担当`;
+		const byTitle: string = await insertEnvelope(title, 'draft', AT);
+		const byName: string = await insertEnvelope('別の文書', 'draft', AT);
+		await insertRecipient(byName, 'long-name@example.com', name, 'signer', 1, 'pending', AT);
+		const store = new PostgresDashboardStore(sql as ReturnType<typeof postgres>);
+		const search = async (text: string): Promise<string[]> =>
+			(await store.readDashboard(CALLER, query({ query: text }))).items.map(
+				(item) => item.envelope.id
+			);
+
+		expect(await search(title)).toEqual([byTitle]);
+		expect(await search(`${title.slice(0, 40)}乱`)).toEqual([]);
+		expect(await search(name)).toEqual([byName]);
+		expect(await search(name.replace('100%', '1%'))).toEqual([]);
 	});
 
 	it('matches title and recipient name/email case-insensitively', async () => {

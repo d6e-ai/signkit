@@ -102,12 +102,15 @@ the active one by status alone, only by order.
   timestamp and binds the boundary as `text` before casting to `timestamptz`,
   avoiding the driver's millisecond `Date` serializer and connection
   timezone dependence.
-- Literal `LIKE` search over the title and every recipient's name/email,
-  with `%`, `_`, and `\` escaped before binding. Portable Unicode search
+- Literal substring search over the title and every recipient's name/email:
+  `instr(column, text) > 0` on D1, and `LIKE '%...%'` with `%`, `_`, and `\`
+  escaped before binding on PostgreSQL. D1 cannot use `LIKE` here because it
+  rejects a pattern longer than 50 bytes, such as `%...%` around 17 Japanese
+  characters, and a search may have 200 characters. Portable Unicode search
   semantics (`src/lib/domain/search-text.ts`) apply canonical Unicode NFC
   normalization and locale-neutral Unicode default lowercasing
   (`value.normalize('NFC').toLowerCase().normalize('NFC')`) identically for
-  both stored search keys and bound query patterns:
+  both stored search keys and bound query text:
   - **Case folding**: locale-neutral Unicode default lowercasing across
     ASCII, accented Latin (such as `Ü`/`ü`, `É`/`é`), Greek, Cyrillic, and
     mixed scripts. Locale-specific mappings (such as Turkish `I` <-> `ı`)
@@ -128,10 +131,10 @@ the active one by status alone, only by order.
     `recipient_signer_change_command.new_name_search` and PostgreSQL's
     rolling-deploy safety trigger `recipient_invalidate_stale_name_search`
     that clears `name_search` if an older worker updates `recipient.name`).
-    Leading-wildcard `%...%` substring searches are bounded by page size and
-    by the `envelope_id`-leading recipient indexes rather than B-tree prefix
+    Substring searches are bounded by page size and by the
+    `envelope_id`-leading recipient indexes rather than B-tree prefix
     lookups on `title_search`. Recipient email matching uses ASCII
-    C-collation/SQLite lowercasing against the folded pattern.
+    C-collation/SQLite lowercasing against the folded text.
   - **Safe migration and backfill**: migrations add nullable `title_search`
     and `name_search` columns, backfill printable ASCII rows immediately with
     locale-independent lowercasing, and leave non-ASCII rows `NULL` with
@@ -143,9 +146,9 @@ the active one by status alone, only by order.
     at most 4 D1 statements via `json_each`, or
     `backfillPostgresDashboardSearchKeys` via batched `unnest` + `FOR UPDATE
 SKIP LOCKED` with a non-locking remaining-row `EXISTS` probe). Until that
-    backfill populates a `NULL` row, reads fall back to database-side
-    `LOWER(column) LIKE LOWER(rawPattern)` so exact Unicode and ASCII
-    searches keep working without mixing JS and SQL folding rules.
+    backfill populates a `NULL` row, reads fall back to matching
+    `LOWER(column)` against `LOWER(rawText)` in the database so exact Unicode
+    and ASCII searches keep working without mixing JS and SQL folding rules.
 - SQL parameter binding throughout; no string-interpolated user input.
 
 `counts` and `items` are read from one consistent snapshot: one D1 `batch()`
