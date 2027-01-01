@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The envelope list search (`GET /api/v1/dashboard`) ignores upper and lower case in every script, not only ASCII, and finds a name whether its accents or voiced kana are stored composed or decomposed, with the same results on D1 and PostgreSQL. Accents still count: `elodie` does not find `Élodie`. Titles and names saved before the upgrade are found this way once the new scheduled job has processed them ([#366](https://github.com/d6e-ai/signkit/pull/366), [#368](https://github.com/d6e-ai/signkit/pull/368)).
 - On Cloudflare D1, searching envelopes or contacts for a long text, such as 17 or more Japanese characters or 49 or more ASCII characters, failed with an error. Searches up to the 200-character limit now work. PostgreSQL was not affected ([#369](https://github.com/d6e-ai/signkit/pull/369)).
 
+### Security
+
+- create-signkit extracts release bundles with tar 8.2.3 instead of 7.5.x, which fixes the published node-tar advisories. Extraction is also stricter: it still checks every member before it writes any file, and now also refuses input that is not gzip, a decompressed stream larger than the extraction caps allow, member types that tar skips, and any member described by a PAX or GNU long-name header. The docs already excluded those headers, but tar 7 applied them to the next member without reporting them, so they were not refused. Published SignKit bundles contain none of these and extract as before. This takes effect when create-signkit is next published. See [create-signkit](docs/architecture/create-signkit.md) ([#337](https://github.com/d6e-ai/signkit/pull/337)).
+
 ## [1.3.1] - 2026-12-26
 
 SignKit 1.3.1 (app and Rust CLI). No migration and no new setting. create-signkit stays at 1.0.0, which installs and upgrades to this release.
