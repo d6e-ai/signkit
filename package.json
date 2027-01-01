@@ -88,7 +88,7 @@
 		"jose": "^6.3.0",
 		"mode-watcher": "^1.1.0",
 		"nodemailer": "^10.0.10",
-		"pdfjs-dist": "^6.3.289",
+		"pdfjs-dist": "^6.5.438",
 		"postgres": "^3.4.9",
 		"rehype-sanitize": "^6.0.0",
 		"remark-gfm": "^4.0.1",
