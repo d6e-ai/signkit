@@ -1,3 +1,4 @@
+import { normalizeSearchText } from '$lib/domain/search-text';
 import type {
 	PublishSignerChangeCommand,
 	PublishSignerChangeResult,
@@ -95,12 +96,12 @@ export class D1RecipientSignerChangeStore implements RecipientSignerChangeStore 
 			.prepare(
 				`INSERT INTO recipient_signer_change_command (
 					id, envelope_id, recipient_id, actor_type, actor_id, idempotency_key, request_hash,
-					routing_order, sent_commit_sha, previous_name, previous_email, new_name, new_email,
-					previous_capability_hash, new_capability_hash, capability_expires_at,
+					routing_order, sent_commit_sha, previous_name, previous_email, new_name, new_name_search,
+					new_email, previous_capability_hash, new_capability_hash, capability_expires_at,
 					sealed_capability, sealing_key_id, sealed_capability_sha256, outbox_id, updated_at,
 					audit_event_id, audit_sequence, previous_audit_hash, audit_event_hash,
 					audit_payload_json
-				) VALUES (?, ?, ?, 'recipient', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				) VALUES (?, ?, ?, 'recipient', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 			)
 			.bind(
 				command.id,
@@ -114,6 +115,7 @@ export class D1RecipientSignerChangeStore implements RecipientSignerChangeStore 
 				command.previousName,
 				command.previousEmail,
 				command.newName,
+				normalizeSearchText(command.newName),
 				command.newEmail,
 				command.capabilityHash,
 				command.newCapabilityHash,

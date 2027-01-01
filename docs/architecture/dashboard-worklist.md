@@ -103,11 +103,49 @@ the active one by status alone, only by order.
   avoiding the driver's millisecond `Date` serializer and connection
   timezone dependence.
 - Literal `LIKE` search over the title and every recipient's name/email,
-  with `%`, `_`, and `\` escaped before binding. Both the stored text and
-  bound pattern are folded inside the database, preserving exact accented
-  and Japanese searches without mixing JavaScript and SQL folding rules.
-  ASCII case-insensitive matching is portable; broader Unicode case-folding
-  parity is tracked in [#236](https://github.com/d6e-ai/signkit/issues/236).
+  with `%`, `_`, and `\` escaped before binding. Portable Unicode search
+  semantics (`src/lib/domain/search-text.ts`) apply canonical Unicode NFC
+  normalization and locale-neutral Unicode default lowercasing
+  (`value.normalize('NFC').toLowerCase().normalize('NFC')`) identically for
+  both stored search keys and bound query patterns:
+  - **Case folding**: locale-neutral Unicode default lowercasing across
+    ASCII, accented Latin (such as `Ü`/`ü`, `É`/`é`), Greek, Cyrillic, and
+    mixed scripts. Locale-specific mappings (such as Turkish `I` <-> `ı`)
+    and multi-character compatibility expansions (such as NFKC
+    full-width/half-width folding or German `ß` <-> `ss`) are not applied;
+    under locale-neutral folding, `I` folds to `i`, `İ` (U+0130) folds to
+    `i` + U+0307, and dotless `ı` (U+0131) remains `ı`.
+  - **Diacritic policy**: diacritic-preserving. Canonically equivalent
+    composed and decomposed sequences (for example `É` vs `E` + U+0301, or
+    Japanese voiced kana `が` vs `か` + U+3099) match identically after NFC
+    normalization, while diacritics are never stripped (`elodie` does not
+    match `Élodie`).
+  - **Storage and synchronization**: derived columns `envelope.title_search`
+    and `recipient.name_search` (`COLLATE BINARY` on D1, `COLLATE "C"` on
+    PostgreSQL) are populated by every authoring and recipient mutation
+    (`createIdempotently`, `publishReady`, and `publishSignerChange`,
+    including D1's `recipient_signer_change_command_publish` trigger via
+    `recipient_signer_change_command.new_name_search` and PostgreSQL's
+    rolling-deploy safety trigger `recipient_invalidate_stale_name_search`
+    that clears `name_search` if an older worker updates `recipient.name`).
+    Leading-wildcard `%...%` substring searches are bounded by page size and
+    by the `envelope_id`-leading recipient indexes rather than B-tree prefix
+    lookups on `title_search`. Recipient email matching uses ASCII
+    C-collation/SQLite lowercasing against the folded pattern.
+  - **Safe migration and backfill**: migrations add nullable `title_search`
+    and `name_search` columns, backfill printable ASCII rows immediately with
+    locale-independent lowercasing, and leave non-ASCII rows `NULL` with
+    partial backfill indexes (`envelope_title_search_backfill`,
+    `recipient_name_search_backfill`). The protected maintenance job
+    `POST /api/v1/system/dashboard-search/backfill` (scheduled alongside the
+    other maintenance drains in `scheduled-maintenance.ts` and host crons)
+    runs bounded, idempotent CAS batches (`backfillD1DashboardSearchKeys` in
+    at most 4 D1 statements via `json_each`, or
+    `backfillPostgresDashboardSearchKeys` via batched `unnest` + `FOR UPDATE
+SKIP LOCKED` with a non-locking remaining-row `EXISTS` probe). Until that
+    backfill populates a `NULL` row, reads fall back to database-side
+    `LOWER(column) LIKE LOWER(rawPattern)` so exact Unicode and ASCII
+    searches keep working without mixing JS and SQL folding rules.
 - SQL parameter binding throughout; no string-interpolated user input.
 
 `counts` and `items` are read from one consistent snapshot: one D1 `batch()`

@@ -55,6 +55,7 @@ describe('Cloudflare scheduled maintenance', () => {
 		expect(paths).toContain('/api/v1/system/deliveries/reseal-sweep');
 		expect(paths).toContain('/api/v1/system/completion-deliveries/reseal-sweep');
 		expect(paths).toContain('/api/v1/system/instance-display/maintain');
+		expect(paths).toContain('/api/v1/system/dashboard-search/backfill');
 		expect(paths).toContain('/api/v1/system/pdf-seals/drain');
 	});
 

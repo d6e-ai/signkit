@@ -10,6 +10,7 @@ import type {
 	PublicSignerChange
 } from '$lib/application/envelopes/model';
 import { dateFieldOptionsFromColumns, type DateFieldOptions } from '$lib/domain/signing-date';
+import { normalizeSearchText } from '$lib/domain/search-text';
 import {
 	fieldTypes,
 	recipientRoles,
@@ -140,15 +141,16 @@ export class D1EnvelopeApplicationStore implements EnvelopeApplicationStore, Dra
 		const envelope: D1PreparedStatement = this.#database
 			.prepare(
 				`INSERT INTO envelope (
-					id, created_by_user_id, title, status, repository_generation,
+					id, created_by_user_id, title, title_search, status, repository_generation,
 					repository_head, repository_archive_key, repository_archive_sha256,
 					sent_commit_sha, created_at, updated_at
-				) VALUES (?, ?, ?, 'draft', 0, NULL, NULL, NULL, NULL, ?, ?)`
+				) VALUES (?, ?, ?, ?, 'draft', 0, NULL, NULL, NULL, NULL, ?, ?)`
 			)
 			.bind(
 				command.envelopeId,
 				command.createdByUserId,
 				command.title,
+				normalizeSearchText(command.title),
 				command.createdAt,
 				command.createdAt
 			);
