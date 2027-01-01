@@ -55,7 +55,7 @@ identical evidence yields identical bytes and a replayed publication is a no-op.
 bounded (20 documents, 200 fields, 800 pages, 32 MiB in, 48 MiB copied, 32 MiB out, 50,000 objects,
 4,000 overlay operations, 4096-pixel/4 M-pixel images) and a breach is the same non-retryable
 `completion_artifact_evidence_too_large` outcome the manifest bounds use. This is a visual executed
-agreement plus a hash-chained evidence appendix; it is not a certified or sealed (PAdES) PDF.
+agreement plus a hash-chained evidence appendix; it is not a PAdES-signed PDF.
 
 Publication and repair follow [completion artifacts](completion-artifacts.md). Attachments and
 public access follow [completion delivery](completion-delivery.md).
